@@ -6,6 +6,7 @@ import {
   HandCoins,
   ListOrdered,
   Plus,
+  Target,
   Wallet,
 } from 'lucide-react';
 import { useMemo } from 'react';
@@ -29,8 +30,12 @@ export function DashboardPage() {
     expenses,
     debts,
     donations,
+    savingsGoals,
     sortedActiveQueue,
     getWalletName,
+    getWalletAllocatedAmount,
+    getWalletAvailableBalance,
+    getGoalProgress,
     setQuickAddType,
   } = useFincopStore();
 
@@ -38,6 +43,16 @@ export function DashboardPage() {
     () => wallets.filter((w) => w.isActive).reduce((sum, w) => sum + w.currentBalance, 0),
     [wallets]
   );
+
+  const totalAllocated = useMemo(
+    () =>
+      wallets
+        .filter((w) => w.isActive)
+        .reduce((sum, w) => sum + getWalletAllocatedAmount(w.id), 0),
+    [wallets, getWalletAllocatedAmount]
+  );
+
+  const totalAvailable = Math.max(0, totalBalance - totalAllocated);
 
   const monthlyIncome = useMemo(
     () =>
@@ -172,7 +187,7 @@ export function DashboardPage() {
         <StatCard
           label="Total Saldo Gabungan"
           value={formatRupiah(totalBalance)}
-          helperText={`${wallets.filter((w) => w.isActive).length} dompet aktif`}
+          helperText={`Tersedia ${formatRupiah(totalAvailable)} · Alokasi ${formatRupiah(totalAllocated)}`}
           icon={Wallet}
           tone="default"
         />
@@ -286,20 +301,27 @@ export function DashboardPage() {
             </Link>
           </div>
           <div className="divide-y divide-[#E9E9E7] dark:divide-[#343434]">
-            {wallets.map((w) => (
-              <div
-                key={w.id}
-                className="flex items-center justify-between px-4 py-2.5 text-[13px]"
-              >
-                <div className="min-w-0">
-                  <p className="font-medium text-[#252525] dark:text-[#E6E6E6]">{w.name}</p>
-                  <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">{w.type}</p>
+            {wallets.map((w) => {
+              const allocated = getWalletAllocatedAmount(w.id);
+              const available = getWalletAvailableBalance(w.id);
+              return (
+                <div
+                  key={w.id}
+                  className="flex items-center justify-between px-4 py-2.5 text-[13px]"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium text-[#252525] dark:text-[#E6E6E6]">{w.name}</p>
+                    <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+                      {w.type} · Tersedia {formatRupiah(available)}
+                      {allocated > 0 ? ` · Alokasi ${formatRupiah(allocated)}` : ''}
+                    </p>
+                  </div>
+                  <p className="font-mono font-medium text-[#252525] tabular-nums dark:text-[#E6E6E6]">
+                    {formatRupiah(w.currentBalance)}
+                  </p>
                 </div>
-                <p className="font-mono font-medium text-[#252525] tabular-nums dark:text-[#E6E6E6]">
-                  {formatRupiah(w.currentBalance)}
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
@@ -481,6 +503,79 @@ export function DashboardPage() {
           </div>
         </section>
       </div>
+
+      {/* Ringkasan Target Tabungan (Wishlist) */}
+      <section className="rounded-[2px] border border-[#E9E9E7] bg-[#FFFFFF] dark:border-[#343434] dark:bg-[#191919]">
+        <div className="flex items-center justify-between border-b border-[#E9E9E7] px-4 py-3 dark:border-[#343434]">
+          <div className="flex items-center gap-2">
+            <Target className="h-4 w-4 text-[#E87932]" aria-hidden="true" />
+            <div>
+              <h2 className="text-[15px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+                Target Tabungan (Wishlist)
+              </h2>
+              <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+                Total dana dialokasikan: {formatRupiah(totalAllocated)} (bagian dari saldo aktual dompet)
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/target-tabungan"
+            className="text-[12px] font-medium text-[#E87932] hover:underline"
+          >
+            Kelola Target →
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 divide-y divide-[#E9E9E7] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-[#343434]">
+          {savingsGoals
+            .filter((g) => g.status === 'AKTIF' || g.status === 'TERCAPAI' || g.status === 'DITUNDA')
+            .slice(0, 4)
+            .map((goal) => {
+              const progress = getGoalProgress(goal.id);
+              const pct = progress?.percentage ?? 0;
+              return (
+                <Link
+                  key={goal.id}
+                  to={`/target-tabungan/${goal.id}`}
+                  className="block p-4 transition-colors hover:bg-[#F7F7F5] dark:hover:bg-[#202020]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="truncate text-[13px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+                      {goal.name}
+                    </p>
+                    <StatusBadge
+                      tone={
+                        goal.status === 'TERCAPAI'
+                          ? 'success'
+                          : goal.status === 'DITUNDA'
+                            ? 'warning'
+                            : 'accent'
+                      }
+                    >
+                      {pct.toFixed(0)}%
+                    </StatusBadge>
+                  </div>
+                  <p className="mt-1 text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+                    {goal.category}
+                  </p>
+                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-[2px] bg-[#E9E9E7] dark:bg-[#343434]">
+                    <div
+                      className={`h-full ${goal.status === 'TERCAPAI' ? 'bg-[#448361]' : 'bg-[#E87932]'}`}
+                      style={{ width: `${Math.min(100, pct)}%` }}
+                    />
+                  </div>
+                  <div className="mt-2 flex items-center justify-between text-[12px] tabular-nums">
+                    <span className="font-mono font-medium text-[#252525] dark:text-[#E6E6E6]">
+                      {formatRupiah(progress?.totalCollected ?? 0)}
+                    </span>
+                    <span className="font-mono text-[#787774] dark:text-[#9B9B9B]">
+                      / {formatRupiah(goal.targetAmount)}
+                    </span>
+                  </div>
+                </Link>
+              );
+            })}
+        </div>
+      </section>
     </div>
   );
 }

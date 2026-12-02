@@ -18,7 +18,7 @@ export function WalletSelector({
   className = '',
   ...props
 }: WalletSelectorProps) {
-  const { wallets } = useFincopStore();
+  const { wallets, getWalletAvailableBalance } = useFincopStore();
   const options = includeInactive ? wallets : wallets.filter((w) => w.isActive);
   const selectId = id ?? label.toLowerCase().replace(/\s+/g, '-');
 
@@ -40,7 +40,7 @@ export function WalletSelector({
         {options.map((w) => (
           <option key={w.id} value={w.id}>
             {w.name}
-            {showBalance ? ` (${formatRupiah(w.currentBalance)})` : ''}
+            {showBalance ? ` (Tersedia: ${formatRupiah(getWalletAvailableBalance(w.id))})` : ''}
           </option>
         ))}
       </select>

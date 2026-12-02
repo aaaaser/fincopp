@@ -1,4 +1,4 @@
-import { AlertTriangle, Bell, Check, CheckCheck, Clock, HandCoins } from 'lucide-react';
+import { AlertTriangle, Bell, Check, CheckCheck, Clock, HandCoins, Target } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { StatCard } from '../../components/common/StatCard';
@@ -16,6 +16,7 @@ const TAB_ITEMS: Array<{ key: NotificationFilter; label: string }> = [
   { key: 'TAGIHAN_MENDEKATI', label: 'Tagihan Mendekati Jatuh Tempo' },
   { key: 'UTANG_MENDEKATI', label: 'Utang Mendekati Jatuh Tempo' },
   { key: 'PIUTANG_MENDEKATI', label: 'Piutang Mendekati Jatuh Tempo' },
+  { key: 'TARGET_TERCAPAI', label: 'Target Tabungan Tercapai' },
   { key: 'HISTORY', label: 'Riwayat Dibaca' },
 ];
 
@@ -49,6 +50,8 @@ export function NotificationsPage() {
         return { label: 'Utang Jatuh Tempo', tone: 'danger' as const, icon: HandCoins };
       case 'PIUTANG_MENDEKATI':
         return { label: 'Piutang Jatuh Tempo', tone: 'accent' as const, icon: HandCoins };
+      case 'TARGET_TERCAPAI':
+        return { label: 'Target Tercapai', tone: 'success' as const, icon: Target };
     }
   };
 
@@ -128,7 +131,9 @@ export function NotificationsPage() {
                       ? 'text-[#D44C47]'
                       : meta.tone === 'warning'
                         ? 'text-[#CB912F]'
-                        : 'text-[#E87932]'
+                        : meta.tone === 'success'
+                          ? 'text-[#448361]'
+                          : 'text-[#E87932]'
                   }`}
                   aria-hidden="true"
                 />

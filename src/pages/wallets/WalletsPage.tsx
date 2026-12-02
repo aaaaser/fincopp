@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Banknote, Building2, Eye, Pencil, Plus, Smartphone, WalletCards } from 'lucide-react';
+import { Banknote, Building2, Eye, Info, Pencil, Plus, Smartphone, Target, WalletCards } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
@@ -45,7 +45,11 @@ export function WalletsPage() {
     transfers,
     donations,
     debts,
+    savingsGoals,
+    savingsAllocations,
     getWalletName,
+    getWalletAllocatedAmount,
+    getWalletAvailableBalance,
     addWallet,
     updateWallet,
   } = useFincopStore();
@@ -130,6 +134,16 @@ export function WalletsPage() {
     () => wallets.filter((w) => w.isActive).reduce((s, w) => s + w.currentBalance, 0),
     [wallets]
   );
+
+  const totalAllocated = useMemo(
+    () =>
+      wallets
+        .filter((w) => w.isActive)
+        .reduce((s, w) => s + getWalletAllocatedAmount(w.id), 0),
+    [wallets, getWalletAllocatedAmount]
+  );
+
+  const totalAvailable = Math.max(0, totalCombined - totalAllocated);
 
   const walletHistory = useMemo(() => {
     if (!detailWallet) return [];
@@ -248,13 +262,46 @@ export function WalletsPage() {
     },
     {
       key: 'currentBalance',
-      header: 'Saldo Saat Ini',
+      header: 'Saldo Aktual',
       align: 'right',
       sortable: true,
       sortValue: (w) => w.currentBalance,
       render: (w) => (
         <span className="font-mono font-semibold text-[#252525] dark:text-[#E6E6E6]">
           {formatRupiah(w.currentBalance)}
+        </span>
+      ),
+    },
+    {
+      key: 'allocatedAmount',
+      header: 'Dialokasikan',
+      align: 'right',
+      sortable: true,
+      sortValue: (w) => getWalletAllocatedAmount(w.id),
+      render: (w) => {
+        const allocated = getWalletAllocatedAmount(w.id);
+        return (
+          <span
+            className={`font-mono ${
+              allocated > 0
+                ? 'text-[#E87932] font-medium'
+                : 'text-[#787774] dark:text-[#9B9B9B]'
+            }`}
+          >
+            {formatRupiah(allocated)}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'availableBalance',
+      header: 'Saldo Tersedia',
+      align: 'right',
+      sortable: true,
+      sortValue: (w) => getWalletAvailableBalance(w.id),
+      render: (w) => (
+        <span className="font-mono font-semibold text-[#448361]">
+          {formatRupiah(getWalletAvailableBalance(w.id))}
         </span>
       ),
     },
@@ -317,62 +364,82 @@ export function WalletsPage() {
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Total Saldo Aktif"
+          label="Total Saldo Aktual"
           value={formatRupiah(totalCombined)}
-          helperText={`${wallets.filter((w) => w.isActive).length} dompet aktif`}
+          helperText={`Tersedia ${formatRupiah(totalAvailable)} · ${wallets.filter((w) => w.isActive).length} dompet aktif`}
           icon={WalletCards}
         />
         <StatCard
-          label="Rekening Bank"
+          label="Dana Dialokasikan (Tabungan)"
+          value={formatRupiah(totalAllocated)}
+          helperText="Dicadangkan di dalam saldo aktual"
+          icon={Target}
+          tone="warning"
+        />
+        <StatCard
+          label="Total Saldo Tersedia"
+          value={formatRupiah(totalAvailable)}
+          helperText="Siap dipakai untuk transaksi & transfer"
+          icon={Banknote}
+          tone="success"
+        />
+        <StatCard
+          label="Rekening Bank & E-wallet"
           value={formatRupiah(
-            wallets.filter((w) => w.type === 'BANK').reduce((s, w) => s + w.currentBalance, 0)
+            wallets
+              .filter((w) => w.type === 'BANK' || w.type === 'EWALLET')
+              .reduce((s, w) => s + w.currentBalance, 0)
           )}
-          helperText={`${wallets.filter((w) => w.type === 'BANK').length} dompet`}
+          helperText={`Bank ${wallets.filter((w) => w.type === 'BANK').length} · E-wallet ${wallets.filter((w) => w.type === 'EWALLET').length} · Tunai ${wallets.filter((w) => w.type === 'CASH').length}`}
           icon={Building2}
         />
-        <StatCard
-          label="Saldo E-wallet"
-          value={formatRupiah(
-            wallets.filter((w) => w.type === 'EWALLET').reduce((s, w) => s + w.currentBalance, 0)
-          )}
-          helperText={`${wallets.filter((w) => w.type === 'EWALLET').length} dompet`}
-          icon={Smartphone}
-        />
-        <StatCard
-          label="Uang Tunai"
-          value={formatRupiah(
-            wallets.filter((w) => w.type === 'CASH').reduce((s, w) => s + w.currentBalance, 0)
-          )}
-          helperText={`${wallets.filter((w) => w.type === 'CASH').length} dompet`}
-          icon={Banknote}
-        />
+      </div>
+
+      <div className="flex items-start gap-2.5 rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-3.5 py-2.5 text-[12px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#E87932]" aria-hidden="true" />
+        <p>
+          Alokasi <span className="font-medium text-[#252525] dark:text-[#E6E6E6]">Target Tabungan</span> berfungsi sebagai dana cadangan internal. Saldo aktual dompet tidak berkurang dan total kekayaan tidak dihitung ganda, namun saldo tersedia dibatasi agar dana tabungan tidak terpakai transaksi lain.
+        </p>
       </div>
 
       {/* Ringkasan Kartu Dompet Minimalis */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {wallets.map((w) => (
-          <button
-            key={w.id}
-            type="button"
-            onClick={() => setDetailWallet(w)}
-            className="flex flex-col justify-between rounded-[2px] border border-[#E9E9E7] bg-[#FFFFFF] p-4 text-left transition-colors hover:border-[#E87932] dark:border-[#343434] dark:bg-[#191919]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[14px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
-                {w.name}
-              </span>
-              <StatusBadge tone={w.isActive ? 'accent' : 'neutral'}>
-                {WALLET_TYPE_LABELS[w.type]}
-              </StatusBadge>
-            </div>
-            <p className="mt-3 font-mono text-[18px] font-semibold text-[#252525] tabular-nums dark:text-[#E6E6E6]">
-              {formatRupiah(w.currentBalance)}
-            </p>
-            <p className="mt-1 truncate text-[12px] text-[#787774] dark:text-[#9B9B9B]">
-              {w.description || 'Klik untuk melihat histori transaksi'}
-            </p>
-          </button>
-        ))}
+        {wallets.map((w) => {
+          const allocated = getWalletAllocatedAmount(w.id);
+          const available = getWalletAvailableBalance(w.id);
+          return (
+            <button
+              key={w.id}
+              type="button"
+              onClick={() => setDetailWallet(w)}
+              className="flex flex-col justify-between rounded-[2px] border border-[#E9E9E7] bg-[#FFFFFF] p-4 text-left transition-colors hover:border-[#E87932] dark:border-[#343434] dark:bg-[#191919]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[14px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+                  {w.name}
+                </span>
+                <StatusBadge tone={w.isActive ? 'accent' : 'neutral'}>
+                  {WALLET_TYPE_LABELS[w.type]}
+                </StatusBadge>
+              </div>
+              <p className="mt-3 font-mono text-[18px] font-semibold text-[#252525] tabular-nums dark:text-[#E6E6E6]">
+                {formatRupiah(w.currentBalance)}
+              </p>
+              <div className="mt-2 space-y-1 border-t border-[#E9E9E7] pt-2 text-[11px] dark:border-[#343434]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#787774] dark:text-[#9B9B9B]">Dialokasikan</span>
+                  <span className="font-mono text-[#E87932]">{formatRupiah(allocated)}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#787774] dark:text-[#9B9B9B]">Saldo Tersedia</span>
+                  <span className="font-mono font-medium text-[#448361]">
+                    {formatRupiah(available)}
+                  </span>
+                </div>
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       <DataTable
@@ -477,7 +544,7 @@ export function WalletsPage() {
         title={detailWallet ? `Histori Dompet: ${detailWallet.name}` : ''}
         subtitle={
           detailWallet
-            ? `${WALLET_TYPE_LABELS[detailWallet.type]} · Saldo saat ini ${formatRupiah(detailWallet.currentBalance)}`
+            ? `${WALLET_TYPE_LABELS[detailWallet.type]} · Aktual ${formatRupiah(detailWallet.currentBalance)} · Alokasi ${formatRupiah(getWalletAllocatedAmount(detailWallet.id))} · Tersedia ${formatRupiah(getWalletAvailableBalance(detailWallet.id))}`
             : undefined
         }
         size="lg"
@@ -488,6 +555,42 @@ export function WalletsPage() {
           </Button>
         }
       >
+        {detailWallet ? (
+          <div className="mb-3 rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] p-3 text-[12px] dark:border-[#343434] dark:bg-[#202020]">
+            <p className="font-semibold text-[#252525] dark:text-[#E6E6E6]">
+              Alokasi Target Tabungan pada Dompet Ini
+            </p>
+            {(() => {
+              const walletAllocs = savingsAllocations.filter(
+                (a) => a.walletId === detailWallet.id && a.allocatedAmount > 0
+              );
+              if (walletAllocs.length === 0) {
+                return (
+                  <p className="mt-1 text-[#787774] dark:text-[#9B9B9B]">
+                    Tidak ada dana yang sedang dicadangkan untuk target tabungan.
+                  </p>
+                );
+              }
+              return (
+                <div className="mt-2 space-y-1">
+                  {walletAllocs.map((a) => {
+                    const goal = savingsGoals.find((g) => g.id === a.goalId);
+                    return (
+                      <div key={a.id} className="flex items-center justify-between">
+                        <span className="text-[#252525] dark:text-[#E6E6E6]">
+                          {goal?.name ?? a.goalId}
+                        </span>
+                        <span className="font-mono font-medium text-[#E87932]">
+                          {formatRupiah(a.allocatedAmount)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        ) : null}
         <div className="overflow-x-auto border border-[#E9E9E7] dark:border-[#343434]">
           <table className="w-full border-collapse text-left text-[13px]">
             <thead>

@@ -15,6 +15,7 @@ export const ROUTE_DIRECTORY: QuickSearchNavEntry[] = [
   { path: '/pengeluaran', label: 'Pengeluaran', group: 'Keuangan' },
   { path: '/transfer', label: 'Transfer Antar-Dompet', group: 'Keuangan' },
   { path: '/utang-piutang', label: 'Utang & Piutang', group: 'Keuangan' },
+  { path: '/target-tabungan', label: 'Target Tabungan', group: 'Keuangan' },
   { path: '/donasi', label: 'Donasi Live Stream', group: 'Live Stream' },
   { path: '/antrean-mabar', label: 'Antrean Mabar', group: 'Live Stream' },
   { path: '/riwayat-mabar', label: 'Riwayat Mabar', group: 'Live Stream' },
@@ -36,8 +37,9 @@ export function MainLayout({ theme, onToggleTheme, children }: MainLayoutProps) 
   const location = useLocation();
   const { toasts, dismissToast } = useFincopStore();
 
-  const currentRoute =
-    ROUTE_DIRECTORY.find((r) => r.path === location.pathname) ?? ROUTE_DIRECTORY[0];
+  const currentRoute = location.pathname.startsWith('/target-tabungan/')
+    ? { path: location.pathname, label: 'Detail Target Tabungan', group: 'Keuangan' }
+    : ROUTE_DIRECTORY.find((r) => r.path === location.pathname) ?? ROUTE_DIRECTORY[0];
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {

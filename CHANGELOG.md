@@ -2,6 +2,16 @@
 
 Semua perubahan penting pada proyek **FINCOP (Finansial Ucopp)** dicatat menggunakan format Conventional Commits.
 
+## [0.4.0] - 2026-12-01 (Target Tabungan / Wishlist)
+
+### Added
+- Modul **Target Tabungan (Wishlist)** pada menu **Keuangan → Target Tabungan** (`/target-tabungan` & `/target-tabungan/:id`) dengan tampilan Kartu & Tabel, form tambah/edit (termasuk unggah foto opsional dan pemilihan multi-dompet), grafik pertumbuhan kumulatif Recharts, serta estimasi indikatif pencapaian.
+- Mekanisme *reserved funds* (alokasi dana dompet tanpa mengurangi saldo aktual & tanpa *double counting* total kekayaan), sehingga saldo tersedia di halaman **Dompet**, **Dashboard**, **WalletSelector**, **Laporan**, dan validasi transaksi pengeluaran/transfer selalu akurat.
+- Pencatatan setoran bertahap (`Tambah Setoran`, `Edit Setoran`, `Batalkan Setoran` tanpa menghapus riwayat permanen) dengan **Audit Log** perubahan setoran dan status target.
+- Aksi **Tandai Sudah Dibeli** yang mengonversi target menjadi transaksi pengeluaran nyata satu kali saja (*anti double deduction*) sekaligus melepas sisa alokasi dana dompet.
+- Notifikasi kategori `TARGET_TERCAPAI` saat progres menembus 100%, dukungan Quick Add Setoran Tabungan, serta pencarian cepat `Ctrl + K`.
+- Perluasan skema Prisma MySQL 8 menjadi **21 tabel** (`savings_goals`, `savings_goal_allocations`, `savings_contributions`, `savings_audit_logs`), file migrasi `20261201000000_add_savings_goals`, layanan transaksional `server/services/savings.service.ts`, dan unit test `tests/savings-goals.test.ts`.
+
 ## [0.3.0] - 2026-11-18 (Tahap 1 — UI Prototype)
 
 ### Added

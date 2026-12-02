@@ -104,6 +104,48 @@ enum NotificationType {
   DEBT_OVERDUE
   RECEIVABLE_UPCOMING
   RECEIVABLE_OVERDUE
+  SAVINGS_GOAL_ACHIEVED
+}
+
+enum SavingsGoalCategory {
+  ELEKTRONIK
+  KENDARAAN
+  PENDIDIKAN
+  LIBURAN
+  KEBUTUHAN_PRIBADI
+  PERALATAN_KERJA
+  LAINNYA
+}
+
+enum SavingsGoalPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum SavingsGoalStatus {
+  ACTIVE
+  ACHIEVED
+  PAUSED
+  CANCELLED
+  COMPLETED
+  PURCHASED
+}
+
+enum SavingsContributionStatus {
+  VALID
+  CANCELLED
+}
+
+enum SavingsAuditAction {
+  GOAL_CREATED
+  GOAL_UPDATED
+  STATUS_CHANGED
+  CONTRIBUTION_ADDED
+  CONTRIBUTION_UPDATED
+  CONTRIBUTION_CANCELLED
+  ALLOCATION_RELEASED
+  GOAL_PURCHASED
 }
 
 enum BackupType {
@@ -174,6 +216,9 @@ model Wallet {
   debtPayments           DebtPayment[]
   donations              Donation[]
   cashTransactions       CashTransaction[]
+  savingsAllocations     SavingsGoalAllocation[]
+  savingsContributions   SavingsContribution[]
+  savingsAuditLogs       SavingsAuditLog[]
 
   @@index([type, isActive])
   @@map("wallets")
@@ -513,4 +558,90 @@ model BackupLog {
   @@index([backupType, createdAt])
   @@index([status])
   @@map("backup_logs")
+}
+
+// ============================================================================
+// 9. TARGET TABUNGAN / WISHLIST & ALOKASI DANA DOMPET
+// ============================================================================
+
+model SavingsGoal {
+  id                 Int                   @id @default(autoincrement())
+  name               String                @db.VarChar(150)
+  imageUrl           String?               @map("image_url") @db.Text
+  category           SavingsGoalCategory   @default(LAINNYA)
+  description        String?               @db.Text
+  targetAmount       Decimal               @map("target_amount") @db.Decimal(18, 2)
+  startDate          DateTime              @map("start_date") @db.Date
+  targetDate         DateTime?             @map("target_date") @db.Date
+  priority           SavingsGoalPriority   @default(MEDIUM)
+  notes              String?               @db.Text
+  status             SavingsGoalStatus     @default(ACTIVE)
+  purchasedExpenseId Int?                  @map("purchased_expense_id")
+  createdAt          DateTime              @default(now()) @map("created_at")
+  updatedAt          DateTime              @updatedAt @map("updated_at")
+
+  allocations        SavingsGoalAllocation[]
+  contributions      SavingsContribution[]
+  auditLogs          SavingsAuditLog[]
+
+  @@index([status, priority])
+  @@index([category])
+  @@index([targetDate])
+  @@map("savings_goals")
+}
+
+model SavingsGoalAllocation {
+  id              Int         @id @default(autoincrement())
+  goalId          Int         @map("goal_id")
+  walletId        Int         @map("wallet_id")
+  allocatedAmount Decimal     @default(0.00) @map("allocated_amount") @db.Decimal(18, 2)
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  goal            SavingsGoal @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  wallet          Wallet      @relation(fields: [walletId], references: [id], onDelete: Restrict)
+
+  @@unique([goalId, walletId])
+  @@index([walletId])
+  @@map("savings_goal_allocations")
+}
+
+model SavingsContribution {
+  id               Int                       @id @default(autoincrement())
+  goalId           Int                       @map("goal_id")
+  walletId         Int                       @map("wallet_id")
+  amount           Decimal                   @db.Decimal(18, 2)
+  contributionDate DateTime                  @map("contribution_date") @db.Date
+  note             String?                   @db.Text
+  status           SavingsContributionStatus @default(VALID)
+  cancelledAt      DateTime?                 @map("cancelled_at")
+  createdAt        DateTime                  @default(now()) @map("created_at")
+  updatedAt        DateTime                  @updatedAt @map("updated_at")
+
+  goal             SavingsGoal               @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  wallet           Wallet                    @relation(fields: [walletId], references: [id], onDelete: Restrict)
+
+  @@index([goalId, status])
+  @@index([walletId, status])
+  @@index([contributionDate])
+  @@map("savings_contributions")
+}
+
+model SavingsAuditLog {
+  id             Int                @id @default(autoincrement())
+  goalId         Int                @map("goal_id")
+  walletId       Int?               @map("wallet_id")
+  contributionId Int?               @map("contribution_id")
+  action         SavingsAuditAction
+  previousAmount Decimal?           @map("previous_amount") @db.Decimal(18, 2)
+  newAmount      Decimal?           @map("new_amount") @db.Decimal(18, 2)
+  description    String             @db.VarChar(500)
+  createdAt      DateTime           @default(now()) @map("created_at")
+
+  goal           SavingsGoal        @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  wallet         Wallet?            @relation(fields: [walletId], references: [id], onDelete: Restrict)
+
+  @@index([goalId, createdAt])
+  @@index([action])
+  @@map("savings_audit_logs")
 }

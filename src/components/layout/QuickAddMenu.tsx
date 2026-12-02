@@ -1,4 +1,12 @@
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Gift, HandCoins, Plus } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Gift,
+  HandCoins,
+  Plus,
+  Target,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useFincopStore, type QuickAddAction } from '../../hooks/useFincopStore';
 
@@ -12,6 +20,7 @@ const QUICK_OPTIONS: Array<{
   { id: 'transfer', label: 'Transfer Antar-Dompet', icon: ArrowLeftRight },
   { id: 'donation', label: 'Input Donasi Live Stream', icon: Gift },
   { id: 'debt', label: 'Catat Utang / Piutang', icon: HandCoins },
+  { id: 'savings_contribution', label: 'Setoran Target Tabungan', icon: Target },
 ];
 
 export function QuickAddMenu() {

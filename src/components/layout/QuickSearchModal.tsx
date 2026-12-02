@@ -21,7 +21,8 @@ export function QuickSearchModal({ open, onClose, navRoutes }: QuickSearchModalP
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const { wallets, incomes, expenses, sortedActiveQueue, debts } = useFincopStore();
+  const { wallets, incomes, expenses, sortedActiveQueue, debts, savingsGoals } =
+    useFincopStore();
 
   useEffect(() => {
     if (!open) return;
@@ -59,6 +60,11 @@ export function QuickSearchModal({ open, onClose, navRoutes }: QuickSearchModalP
     const matchedDebts = q
       ? debts.filter((d) => d.partyName.toLowerCase().includes(q))
       : [];
+    const matchedSavings = q
+      ? savingsGoals.filter(
+          (g) => g.name.toLowerCase().includes(q) || g.category.toLowerCase().includes(q)
+        )
+      : [];
 
     return {
       pages,
@@ -67,8 +73,9 @@ export function QuickSearchModal({ open, onClose, navRoutes }: QuickSearchModalP
       matchedExpenses,
       matchedQueue,
       matchedDebts,
+      matchedSavings,
     };
-  }, [query, navRoutes, wallets, incomes, expenses, sortedActiveQueue, debts]);
+  }, [query, navRoutes, wallets, incomes, expenses, sortedActiveQueue, debts, savingsGoals]);
 
   if (!open) return null;
 
@@ -207,12 +214,28 @@ export function QuickSearchModal({ open, onClose, navRoutes }: QuickSearchModalP
             </button>
           ))}
 
+          {/* Target Tabungan */}
+          {results.matchedSavings.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              onClick={() => goTo(`/target-tabungan/${g.id}`)}
+              className="flex w-full items-center justify-between rounded-[2px] px-2.5 py-1.5 text-left text-[13px] hover:bg-[#F5F5F4] dark:hover:bg-[#252525]"
+            >
+              <span>Target Tabungan: {g.name}</span>
+              <span className="font-mono text-[12px] text-[#E87932] tabular-nums">
+                {formatRupiah(g.targetAmount)}
+              </span>
+            </button>
+          ))}
+
           {results.pages.length === 0 &&
           results.matchedWallets.length === 0 &&
           results.matchedIncomes.length === 0 &&
           results.matchedExpenses.length === 0 &&
           results.matchedQueue.length === 0 &&
-          results.matchedDebts.length === 0 ? (
+          results.matchedDebts.length === 0 &&
+          results.matchedSavings.length === 0 ? (
             <p className="px-3 py-6 text-center text-[13px] text-[#787774] dark:text-[#9B9B9B]">
               Tidak ditemukan hasil untuk "{query}".
             </p>

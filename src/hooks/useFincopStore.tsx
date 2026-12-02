@@ -8,6 +8,10 @@ import {
   INITIAL_MATCH_HISTORY,
   INITIAL_NOTIFICATIONS,
   INITIAL_QUEUE,
+  INITIAL_SAVINGS_ALLOCATIONS,
+  INITIAL_SAVINGS_AUDIT_LOGS,
+  INITIAL_SAVINGS_CONTRIBUTIONS,
+  INITIAL_SAVINGS_GOALS,
   INITIAL_SETTINGS,
   INITIAL_TRANSFERS,
   INITIAL_WALLETS,
@@ -22,11 +26,18 @@ import type {
   IncomeRecord,
   MatchHistoryRecord,
   MatchQueueItem,
+  NonRecurringCategory,
   NotificationItem,
+  SavingsAuditLog,
+  SavingsContribution,
+  SavingsGoal,
+  SavingsGoalAllocation,
+  SavingsGoalStatus,
   Wallet,
   WalletTransfer,
 } from '../types/finance';
-import { calculateMatchAllocation } from '../utils/currency';
+import { calculateMatchAllocation, formatRupiah } from '../utils/currency';
+import { calculateSavingsProgress, type SavingsProgressSummary } from '../utils/savings';
 
 export interface ToastMessage {
   id: string;
@@ -35,7 +46,13 @@ export interface ToastMessage {
   message?: string;
 }
 
-export type QuickAddAction = 'income' | 'expense' | 'transfer' | 'donation' | 'debt';
+export type QuickAddAction =
+  | 'income'
+  | 'expense'
+  | 'transfer'
+  | 'donation'
+  | 'debt'
+  | 'savings_contribution';
 
 interface FincopContextValue {
   wallets: Wallet[];
@@ -50,12 +67,19 @@ interface FincopContextValue {
   notifications: NotificationItem[];
   backupLogs: BackupRecord[];
   settings: AppSettingsState;
+  savingsGoals: SavingsGoal[];
+  savingsAllocations: SavingsGoalAllocation[];
+  savingsContributions: SavingsContribution[];
+  savingsAuditLogs: SavingsAuditLog[];
   toasts: ToastMessage[];
   quickAddType: QuickAddAction | null;
   setQuickAddType: (action: QuickAddAction | null) => void;
   notify: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
   getWalletName: (walletId: string) => string;
+  getWalletAllocatedAmount: (walletId: string) => number;
+  getWalletAvailableBalance: (walletId: string) => number;
+  getGoalProgress: (goalId: string) => SavingsProgressSummary | null;
 
   // Wallets
   addWallet: (payload: Omit<Wallet, 'id' | 'currentBalance'>) => void;
@@ -109,6 +133,46 @@ interface FincopContextValue {
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
 
+  // Savings Goals (Target Tabungan / Wishlist)
+  addSavingsGoal: (
+    payload: Omit<SavingsGoal, 'id' | 'createdAt' | 'updatedAt'>
+  ) => string;
+  updateSavingsGoal: (
+    goalId: string,
+    payload: Partial<Omit<SavingsGoal, 'id' | 'createdAt' | 'updatedAt'>>
+  ) => void;
+  updateSavingsGoalStatus: (goalId: string, nextStatus: SavingsGoalStatus) => void;
+  addSavingsContribution: (payload: {
+    goalId: string;
+    walletId: string;
+    amount: number;
+    contributionDate: string;
+    note?: string;
+  }) => boolean;
+  editSavingsContribution: (
+    contributionId: string,
+    payload: {
+      walletId: string;
+      amount: number;
+      contributionDate: string;
+      note?: string;
+    }
+  ) => boolean;
+  cancelSavingsContribution: (contributionId: string) => boolean;
+  markGoalAsPurchased: (
+    goalId: string,
+    payload: {
+      title: string;
+      category: NonRecurringCategory;
+      purchaseDate: string;
+      actualAmount: number;
+      paymentMode: 'ALLOCATED' | 'SINGLE_WALLET';
+      walletId?: string;
+      topUpWalletId?: string;
+      notes?: string;
+    }
+  ) => boolean;
+
   // Backup & Settings
   runManualBackup: (folderPath?: string) => void;
   runSimulatedRestore: (fileName: string) => void;
@@ -152,6 +216,16 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [backupLogs, setBackupLogs] = useState<BackupRecord[]>(INITIAL_BACKUP_LOGS);
   const [settings, setSettings] = useState<AppSettingsState>(INITIAL_SETTINGS);
+  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>(INITIAL_SAVINGS_GOALS);
+  const [savingsAllocations, setSavingsAllocations] = useState<SavingsGoalAllocation[]>(
+    INITIAL_SAVINGS_ALLOCATIONS
+  );
+  const [savingsContributions, setSavingsContributions] = useState<SavingsContribution[]>(
+    INITIAL_SAVINGS_CONTRIBUTIONS
+  );
+  const [savingsAuditLogs, setSavingsAuditLogs] = useState<SavingsAuditLog[]>(
+    INITIAL_SAVINGS_AUDIT_LOGS
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [quickAddType, setQuickAddType] = useState<QuickAddAction | null>(null);
 
@@ -170,6 +244,37 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   const getWalletName = useCallback(
     (walletId: string) => wallets.find((w) => w.id === walletId)?.name ?? 'Dompet Tidak Dikenal',
     [wallets]
+  );
+
+  const getWalletAllocatedAmount = useCallback(
+    (walletId: string) => {
+      const reservedStatuses = new Set<SavingsGoalStatus>(['AKTIF', 'TERCAPAI', 'DITUNDA']);
+      const activeGoalIds = new Set(
+        savingsGoals.filter((g) => reservedStatuses.has(g.status)).map((g) => g.id)
+      );
+      return savingsAllocations
+        .filter((a) => a.walletId === walletId && activeGoalIds.has(a.goalId))
+        .reduce((sum, a) => sum + a.allocatedAmount, 0);
+    },
+    [savingsGoals, savingsAllocations]
+  );
+
+  const getWalletAvailableBalance = useCallback(
+    (walletId: string) => {
+      const wallet = wallets.find((w) => w.id === walletId);
+      if (!wallet) return 0;
+      return Math.max(0, wallet.currentBalance - getWalletAllocatedAmount(walletId));
+    },
+    [wallets, getWalletAllocatedAmount]
+  );
+
+  const getGoalProgress = useCallback(
+    (goalId: string) => {
+      const goal = savingsGoals.find((g) => g.id === goalId);
+      if (!goal) return null;
+      return calculateSavingsProgress(goal, savingsContributions);
+    },
+    [savingsGoals, savingsContributions]
   );
 
   // --- Wallets ---
@@ -272,6 +377,18 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   // --- Expenses ---
   const addExpense = useCallback(
     (payload: Omit<ExpenseRecord, 'id'>) => {
+      if (payload.status === 'LUNAS') {
+        const available = getWalletAvailableBalance(payload.walletId);
+        if (available < payload.amount) {
+          notify({
+            type: 'error',
+            title: 'Saldo Tersedia Tidak Mencukupi',
+            message: `Saldo tersedia ${getWalletName(payload.walletId)} hanya ${formatRupiah(available)} (sebagian dana dialokasikan ke Target Tabungan).`,
+          });
+          return;
+        }
+      }
+
       const id = `exp-${Date.now()}`;
       setExpenses((prev) => [{ ...payload, id }, ...prev]);
       if (payload.status === 'LUNAS') {
@@ -295,7 +412,7 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
             : `${payload.title} dicatat ke state lokal.`,
       });
     },
-    [notify]
+    [getWalletAvailableBalance, getWalletName, notify]
   );
 
   const updateExpense = useCallback(
@@ -357,11 +474,12 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       }
 
       const sourceWallet = wallets.find((w) => w.id === walletId);
-      if (!sourceWallet || sourceWallet.currentBalance < target.amount) {
+      const available = getWalletAvailableBalance(walletId);
+      if (!sourceWallet || available < target.amount) {
         notify({
           type: 'error',
-          title: 'Saldo Dompet Tidak Mencukupi',
-          message: 'Pilih dompet lain atau periksa saldo tersedia.',
+          title: 'Saldo Tersedia Tidak Mencukupi',
+          message: `Saldo tersedia ${sourceWallet?.name ?? 'dompet'} (${formatRupiah(available)}) kurang untuk tagihan ini.`,
         });
         return;
       }
@@ -397,7 +515,7 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
         message: `${target.title} dibayar dari ${sourceWallet.name}.`,
       });
     },
-    [expenses, wallets, notify]
+    [expenses, wallets, getWalletAvailableBalance, notify]
   );
 
   // --- Transfers ---
@@ -414,11 +532,12 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
 
       const origin = wallets.find((w) => w.id === payload.fromWalletId);
       const totalDebit = payload.amount + payload.fee;
-      if (!origin || origin.currentBalance < totalDebit) {
+      const available = getWalletAvailableBalance(payload.fromWalletId);
+      if (!origin || available < totalDebit) {
         notify({
           type: 'error',
-          title: 'Saldo Tidak Mencukupi',
-          message: `Saldo ${origin?.name ?? 'asal'} kurang dari nominal + biaya transfer.`,
+          title: 'Saldo Tersedia Tidak Mencukupi',
+          message: `Saldo tersedia ${origin?.name ?? 'asal'} (${formatRupiah(available)}) kurang dari nominal + biaya transfer.`,
         });
         return false;
       }
@@ -443,7 +562,7 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       });
       return true;
     },
-    [wallets, notify]
+    [wallets, getWalletAvailableBalance, notify]
   );
 
   // --- Debts ---
@@ -500,11 +619,12 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
 
       if (target.kind === 'UTANG') {
         const wallet = wallets.find((w) => w.id === payment.walletId);
-        if (!wallet || wallet.currentBalance < payment.amount) {
+        const available = getWalletAvailableBalance(payment.walletId);
+        if (!wallet || available < payment.amount) {
           notify({
             type: 'error',
-            title: 'Saldo Dompet Tidak Cukup',
-            message: 'Saldo dompet untuk membayar cicilan utang tidak mencukupi.',
+            title: 'Saldo Tersedia Tidak Cukup',
+            message: `Saldo tersedia ${wallet?.name ?? ''} (${formatRupiah(available)}) tidak mencukupi untuk membayar cicilan utang.`,
           });
           return false;
         }
@@ -556,7 +676,7 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       });
       return true;
     },
-    [debts, wallets, notify]
+    [debts, wallets, getWalletAvailableBalance, notify]
   );
 
   // --- Donations & Queue ---
@@ -805,6 +925,742 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     });
   }, [notify]);
 
+  // --- Savings Goals (Target Tabungan / Wishlist) ---
+  const addSavingsGoal = useCallback(
+    (payload: Omit<SavingsGoal, 'id' | 'createdAt' | 'updatedAt'>): string => {
+      const id = `sg-${Date.now()}`;
+      const now = new Date().toISOString();
+      const newGoal: SavingsGoal = {
+        ...payload,
+        id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setSavingsGoals((prev) => [newGoal, ...prev]);
+      setSavingsAuditLogs((prev) => [
+        {
+          id: `sal-${Date.now()}`,
+          goalId: id,
+          action: 'TARGET_DIBUAT',
+          newAmount: payload.targetAmount,
+          description: `Target "${payload.name}" dibuat dengan target ${formatRupiah(payload.targetAmount)}.`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      notify({
+        type: 'success',
+        title: 'Target Tabungan Ditambahkan',
+        message: `"${payload.name}" berhasil ditambahkan ke daftar wishlist.`,
+      });
+      return id;
+    },
+    [notify]
+  );
+
+  const updateSavingsGoal = useCallback(
+    (
+      goalId: string,
+      payload: Partial<Omit<SavingsGoal, 'id' | 'createdAt' | 'updatedAt'>>
+    ) => {
+      const existing = savingsGoals.find((g) => g.id === goalId);
+      if (!existing) return;
+      const now = new Date().toISOString();
+      const validSum = savingsContributions
+        .filter((c) => c.goalId === goalId && c.status === 'VALID')
+        .reduce((s, c) => s + c.amount, 0);
+
+      const nextTargetAmount = payload.targetAmount ?? existing.targetAmount;
+      let nextStatus = payload.status ?? existing.status;
+      if (nextStatus === 'AKTIF' && nextTargetAmount > 0 && validSum >= nextTargetAmount) {
+        nextStatus = 'TERCAPAI';
+      }
+
+      setSavingsGoals((prev) =>
+        prev.map((g) =>
+          g.id === goalId
+            ? { ...g, ...payload, status: nextStatus, updatedAt: now }
+            : g
+        )
+      );
+      setSavingsAuditLogs((prev) => [
+        {
+          id: `sal-${Date.now()}`,
+          goalId,
+          action: 'TARGET_DIUBAH',
+          previousAmount: existing.targetAmount,
+          newAmount: nextTargetAmount,
+          description: `Informasi target "${payload.name ?? existing.name}" diperbarui.`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+      notify({
+        type: 'success',
+        title: 'Target Tabungan Diperbarui',
+        message: 'Perubahan target disimpan pada state lokal.',
+      });
+    },
+    [savingsGoals, savingsContributions, notify]
+  );
+
+  const updateSavingsGoalStatus = useCallback(
+    (goalId: string, nextStatus: SavingsGoalStatus) => {
+      const existing = savingsGoals.find((g) => g.id === goalId);
+      if (!existing) return;
+      const now = new Date().toISOString();
+      const totalAllocated = savingsAllocations
+        .filter((a) => a.goalId === goalId)
+        .reduce((s, a) => s + a.allocatedAmount, 0);
+
+      const shouldReleaseAllocations =
+        nextStatus === 'DIBATALKAN' || nextStatus === 'SELESAI';
+
+      setSavingsGoals((prev) =>
+        prev.map((g) =>
+          g.id === goalId ? { ...g, status: nextStatus, updatedAt: now } : g
+        )
+      );
+
+      if (shouldReleaseAllocations && totalAllocated > 0) {
+        setSavingsAllocations((prev) =>
+          prev.map((a) =>
+            a.goalId === goalId ? { ...a, allocatedAmount: 0, updatedAt: now } : a
+          )
+        );
+      }
+
+      setSavingsAuditLogs((prev) => [
+        ...(shouldReleaseAllocations && totalAllocated > 0
+          ? [
+              {
+                id: `sal-rel-${Date.now()}`,
+                goalId,
+                action: 'ALOKASI_DILEPAS' as const,
+                previousAmount: totalAllocated,
+                newAmount: 0,
+                description: `Alokasi dana ${formatRupiah(totalAllocated)} dilepaskan kembali ke saldo tersedia dompet.`,
+                createdAt: now,
+              },
+            ]
+          : []),
+        {
+          id: `sal-${Date.now() + 1}`,
+          goalId,
+          action: 'STATUS_DIUBAH' as const,
+          description: `Status target "${existing.name}" diubah dari ${existing.status} menjadi ${nextStatus}.`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'info',
+        title: `Status Target: ${nextStatus.replace('_', ' ')}`,
+        message:
+          shouldReleaseAllocations && totalAllocated > 0
+            ? `Dana alokasi ${formatRupiah(totalAllocated)} kembali ke saldo tersedia.`
+            : `Target "${existing.name}" diperbarui.`,
+      });
+    },
+    [savingsGoals, savingsAllocations, notify]
+  );
+
+  const addSavingsContribution = useCallback(
+    (payload: {
+      goalId: string;
+      walletId: string;
+      amount: number;
+      contributionDate: string;
+      note?: string;
+    }): boolean => {
+      const goal = savingsGoals.find((g) => g.id === payload.goalId);
+      if (!goal) return false;
+      if (
+        goal.status === 'DIBATALKAN' ||
+        goal.status === 'SELESAI' ||
+        goal.status === 'SUDAH_DIBELI'
+      ) {
+        notify({
+          type: 'error',
+          title: 'Target Sudah Ditutup',
+          message: 'Tidak dapat menambah setoran ke target yang sudah selesai, dibeli, atau dibatalkan.',
+        });
+        return false;
+      }
+
+      if (payload.amount <= 0) {
+        notify({
+          type: 'error',
+          title: 'Nominal Tidak Valid',
+          message: 'Nominal setoran harus lebih besar dari Rp0.',
+        });
+        return false;
+      }
+
+      const wallet = wallets.find((w) => w.id === payload.walletId);
+      if (!wallet || !wallet.isActive) {
+        notify({
+          type: 'error',
+          title: 'Dompet Tidak Aktif',
+          message: 'Pilih dompet yang berstatus aktif untuk alokasi tabungan.',
+        });
+        return false;
+      }
+
+      const available = getWalletAvailableBalance(payload.walletId);
+      if (payload.amount > available) {
+        notify({
+          type: 'error',
+          title: 'Saldo Tersedia Tidak Mencukupi',
+          message: `Saldo tersedia ${wallet.name} saat ini ${formatRupiah(available)}. Alokasi tidak boleh melebihi saldo tersedia.`,
+        });
+        return false;
+      }
+
+      const now = new Date().toISOString();
+      const contribId = `sc-${Date.now()}`;
+
+      setSavingsContributions((prev) => [
+        {
+          id: contribId,
+          goalId: payload.goalId,
+          walletId: payload.walletId,
+          amount: payload.amount,
+          contributionDate: payload.contributionDate,
+          note: payload.note,
+          status: 'VALID',
+          createdAt: now,
+          updatedAt: now,
+        },
+        ...prev,
+      ]);
+
+      setSavingsAllocations((prev) => {
+        const idx = prev.findIndex(
+          (a) => a.goalId === payload.goalId && a.walletId === payload.walletId
+        );
+        if (idx >= 0) {
+          return prev.map((a, i) =>
+            i === idx
+              ? {
+                  ...a,
+                  allocatedAmount: a.allocatedAmount + payload.amount,
+                  updatedAt: now,
+                }
+              : a
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: `sga-${Date.now()}`,
+            goalId: payload.goalId,
+            walletId: payload.walletId,
+            allocatedAmount: payload.amount,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ];
+      });
+
+      const prevValidSum = savingsContributions
+        .filter((c) => c.goalId === payload.goalId && c.status === 'VALID')
+        .reduce((s, c) => s + c.amount, 0);
+      const nextValidSum = prevValidSum + payload.amount;
+      const reachedNow = goal.status === 'AKTIF' && nextValidSum >= goal.targetAmount;
+
+      if (!goal.linkedWalletIds.includes(payload.walletId) || reachedNow) {
+        setSavingsGoals((prev) =>
+          prev.map((g) => {
+            if (g.id !== payload.goalId) return g;
+            const nextLinked = g.linkedWalletIds.includes(payload.walletId)
+              ? g.linkedWalletIds
+              : [...g.linkedWalletIds, payload.walletId];
+            return {
+              ...g,
+              linkedWalletIds: nextLinked,
+              status: reachedNow ? 'TERCAPAI' : g.status,
+              updatedAt: now,
+            };
+          })
+        );
+      }
+
+      setSavingsAuditLogs((prev) => [
+        ...(reachedNow
+          ? [
+              {
+                id: `sal-ach-${Date.now()}`,
+                goalId: payload.goalId,
+                action: 'STATUS_DIUBAH' as const,
+                description: `Target "${goal.name}" mencapai 100% (${formatRupiah(nextValidSum)}) dan berstatus Tercapai.`,
+                createdAt: now,
+              },
+            ]
+          : []),
+        {
+          id: `sal-${Date.now() + 1}`,
+          goalId: payload.goalId,
+          action: 'SETORAN_DITAMBAH' as const,
+          walletId: payload.walletId,
+          newAmount: payload.amount,
+          description: `Menambahkan alokasi setoran ${formatRupiah(payload.amount)} dari dompet ${wallet.name}.`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      if (reachedNow) {
+        setNotifications((prev) => [
+          {
+            id: `ntf-${Date.now()}`,
+            category: 'TARGET_TERCAPAI',
+            title: `Target Tabungan Tercapai: ${goal.name}`,
+            message: `Dana terkumpul mencapai ${formatRupiah(nextValidSum)}. Pilih tandai sudah dibeli, selesaikan, atau pertahankan dana.`,
+            date: payload.contributionDate,
+            isRead: false,
+          },
+          ...prev,
+        ]);
+        notify({
+          type: 'success',
+          title: `Target Tercapai: ${goal.name}`,
+          message: `Dana dialokasikan dari ${wallet.name} tanpa mengurangi saldo aktual dompet.`,
+        });
+      } else {
+        notify({
+          type: 'success',
+          title: 'Setoran Tabungan Dialokasikan',
+          message: `${formatRupiah(payload.amount)} dari ${wallet.name} dicadangkan untuk "${goal.name}".`,
+        });
+      }
+
+      return true;
+    },
+    [savingsGoals, savingsContributions, wallets, getWalletAvailableBalance, notify]
+  );
+
+  const editSavingsContribution = useCallback(
+    (
+      contributionId: string,
+      payload: {
+        walletId: string;
+        amount: number;
+        contributionDate: string;
+        note?: string;
+      }
+    ): boolean => {
+      const existing = savingsContributions.find((c) => c.id === contributionId);
+      if (!existing || existing.status !== 'VALID') {
+        notify({
+          type: 'error',
+          title: 'Setoran Tidak Dapat Diedit',
+          message: 'Setoran yang sudah dibatalkan tidak dapat diubah.',
+        });
+        return false;
+      }
+      if (payload.amount <= 0) {
+        notify({
+          type: 'error',
+          title: 'Nominal Tidak Valid',
+          message: 'Nominal setoran harus lebih besar dari Rp0.',
+        });
+        return false;
+      }
+
+      const nextWallet = wallets.find((w) => w.id === payload.walletId);
+      if (!nextWallet || !nextWallet.isActive) {
+        notify({
+          type: 'error',
+          title: 'Dompet Tidak Aktif',
+          message: 'Pilih dompet yang berstatus aktif.',
+        });
+        return false;
+      }
+
+      const availableOnNext = getWalletAvailableBalance(payload.walletId);
+      const maxAllowed =
+        payload.walletId === existing.walletId
+          ? availableOnNext + existing.amount
+          : availableOnNext;
+
+      if (payload.amount > maxAllowed) {
+        notify({
+          type: 'error',
+          title: 'Saldo Tersedia Tidak Mencukupi',
+          message: `Batas maksimal alokasi pada ${nextWallet.name} adalah ${formatRupiah(maxAllowed)}.`,
+        });
+        return false;
+      }
+
+      const goal = savingsGoals.find((g) => g.id === existing.goalId);
+      if (!goal) return false;
+      const now = new Date().toISOString();
+
+      setSavingsContributions((prev) =>
+        prev.map((c) =>
+          c.id === contributionId
+            ? {
+                ...c,
+                walletId: payload.walletId,
+                amount: payload.amount,
+                contributionDate: payload.contributionDate,
+                note: payload.note,
+                updatedAt: now,
+              }
+            : c
+        )
+      );
+
+      setSavingsAllocations((prev) => {
+        let updated = prev.map((a) => {
+          if (a.goalId === existing.goalId && a.walletId === existing.walletId) {
+            return {
+              ...a,
+              allocatedAmount: Math.max(0, a.allocatedAmount - existing.amount),
+              updatedAt: now,
+            };
+          }
+          return a;
+        });
+        const targetIdx = updated.findIndex(
+          (a) => a.goalId === existing.goalId && a.walletId === payload.walletId
+        );
+        if (targetIdx >= 0) {
+          updated = updated.map((a, i) =>
+            i === targetIdx
+              ? {
+                  ...a,
+                  allocatedAmount: a.allocatedAmount + payload.amount,
+                  updatedAt: now,
+                }
+              : a
+          );
+        } else {
+          updated = [
+            ...updated,
+            {
+              id: `sga-${Date.now()}`,
+              goalId: existing.goalId,
+              walletId: payload.walletId,
+              allocatedAmount: payload.amount,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ];
+        }
+        return updated;
+      });
+
+      const nextTotalValid = savingsContributions
+        .filter((c) => c.goalId === existing.goalId && c.status === 'VALID')
+        .reduce(
+          (s, c) => s + (c.id === contributionId ? payload.amount : c.amount),
+          0
+        );
+      const reachedNow = goal.status === 'AKTIF' && nextTotalValid >= goal.targetAmount;
+      const droppedBelow = goal.status === 'TERCAPAI' && nextTotalValid < goal.targetAmount;
+
+      if (reachedNow || droppedBelow) {
+        setSavingsGoals((prev) =>
+          prev.map((g) =>
+            g.id === existing.goalId
+              ? { ...g, status: reachedNow ? 'TERCAPAI' : 'AKTIF', updatedAt: now }
+              : g
+          )
+        );
+      }
+
+      setSavingsAuditLogs((prev) => [
+        {
+          id: `sal-${Date.now()}`,
+          goalId: existing.goalId,
+          action: 'SETORAN_DIUBAH',
+          walletId: payload.walletId,
+          previousAmount: existing.amount,
+          newAmount: payload.amount,
+          description: `Setoran diubah dari ${formatRupiah(existing.amount)} (${getWalletName(existing.walletId)}) menjadi ${formatRupiah(payload.amount)} (${nextWallet.name}).`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'success',
+        title: 'Setoran Diperbarui & Diaudit',
+        message: 'Alokasi dana dompet dan log audit diperbarui.',
+      });
+      return true;
+    },
+    [
+      savingsContributions,
+      savingsGoals,
+      wallets,
+      getWalletAvailableBalance,
+      getWalletName,
+      notify,
+    ]
+  );
+
+  const cancelSavingsContribution = useCallback(
+    (contributionId: string): boolean => {
+      const existing = savingsContributions.find((c) => c.id === contributionId);
+      if (!existing || existing.status === 'DIBATALKAN') {
+        notify({
+          type: 'error',
+          title: 'Setoran Sudah Dibatalkan',
+          message: 'Riwayat setoran tetap dipertahankan untuk keperluan audit.',
+        });
+        return false;
+      }
+
+      const goal = savingsGoals.find((g) => g.id === existing.goalId);
+      if (!goal) return false;
+      const now = new Date().toISOString();
+
+      setSavingsContributions((prev) =>
+        prev.map((c) =>
+          c.id === contributionId
+            ? { ...c, status: 'DIBATALKAN', updatedAt: now }
+            : c
+        )
+      );
+
+      setSavingsAllocations((prev) =>
+        prev.map((a) =>
+          a.goalId === existing.goalId && a.walletId === existing.walletId
+            ? {
+                ...a,
+                allocatedAmount: Math.max(0, a.allocatedAmount - existing.amount),
+                updatedAt: now,
+              }
+            : a
+        )
+      );
+
+      const nextValidSum = savingsContributions
+        .filter(
+          (c) =>
+            c.goalId === existing.goalId &&
+            c.status === 'VALID' &&
+            c.id !== contributionId
+        )
+        .reduce((s, c) => s + c.amount, 0);
+
+      if (goal.status === 'TERCAPAI' && nextValidSum < goal.targetAmount) {
+        setSavingsGoals((prev) =>
+          prev.map((g) =>
+            g.id === goal.id ? { ...g, status: 'AKTIF', updatedAt: now } : g
+          )
+        );
+      }
+
+      setSavingsAuditLogs((prev) => [
+        {
+          id: `sal-${Date.now()}`,
+          goalId: existing.goalId,
+          action: 'SETORAN_DIBATALKAN',
+          walletId: existing.walletId,
+          previousAmount: existing.amount,
+          newAmount: 0,
+          description: `Setoran ${formatRupiah(existing.amount)} pada ${getWalletName(existing.walletId)} dibatalkan; alokasi dikembalikan ke saldo tersedia.`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'info',
+        title: 'Setoran Dibatalkan',
+        message: `Dana ${formatRupiah(existing.amount)} dikembalikan ke saldo tersedia ${getWalletName(existing.walletId)} tanpa menghapus riwayat.`,
+      });
+      return true;
+    },
+    [savingsContributions, savingsGoals, getWalletName, notify]
+  );
+
+  const markGoalAsPurchased = useCallback(
+    (
+      goalId: string,
+      payload: {
+        title: string;
+        category: NonRecurringCategory;
+        purchaseDate: string;
+        actualAmount: number;
+        paymentMode: 'ALLOCATED' | 'SINGLE_WALLET';
+        walletId?: string;
+        topUpWalletId?: string;
+        notes?: string;
+      }
+    ): boolean => {
+      const goal = savingsGoals.find((g) => g.id === goalId);
+      if (!goal) return false;
+      if (payload.actualAmount <= 0) {
+        notify({
+          type: 'error',
+          title: 'Nominal Pembelian Tidak Valid',
+          message: 'Nominal aktual pembelian harus lebih besar dari Rp0.',
+        });
+        return false;
+      }
+
+      const goalAllocs = savingsAllocations.filter(
+        (a) => a.goalId === goalId && a.allocatedAmount > 0
+      );
+      const totalAllocated = goalAllocs.reduce((s, a) => s + a.allocatedAmount, 0);
+      const now = new Date().toISOString();
+
+      const walletDeductions = new Map<string, number>();
+
+      if (payload.paymentMode === 'SINGLE_WALLET') {
+        const payWalletId = payload.walletId ?? '';
+        const payWallet = wallets.find((w) => w.id === payWalletId);
+        if (!payWallet || !payWallet.isActive) {
+          notify({
+            type: 'error',
+            title: 'Dompet Pembayaran Tidak Valid',
+            message: 'Pilih dompet aktif untuk mencatat transaksi pembelian.',
+          });
+          return false;
+        }
+        const thisGoalAllocOnWallet =
+          goalAllocs.find((a) => a.walletId === payWalletId)?.allocatedAmount ?? 0;
+        const maxSpendable =
+          getWalletAvailableBalance(payWalletId) + thisGoalAllocOnWallet;
+        if (payload.actualAmount > maxSpendable) {
+          notify({
+            type: 'error',
+            title: 'Saldo Dompet Tidak Mencukupi',
+            message: `Saldo yang dapat digunakan pada ${payWallet.name} adalah ${formatRupiah(maxSpendable)}.`,
+          });
+          return false;
+        }
+        walletDeductions.set(payWalletId, payload.actualAmount);
+      } else {
+        let remainingToPay = payload.actualAmount;
+        for (const alloc of goalAllocs) {
+          if (remainingToPay <= 0) break;
+          const take = Math.min(alloc.allocatedAmount, remainingToPay);
+          const w = wallets.find((item) => item.id === alloc.walletId);
+          if (!w || w.currentBalance < take) {
+            notify({
+              type: 'error',
+              title: 'Saldo Dompet Tidak Mencukupi',
+              message: `Saldo aktual dompet ${w?.name ?? ''} kurang dari alokasi.`,
+            });
+            return false;
+          }
+          if (take > 0) {
+            walletDeductions.set(
+              alloc.walletId,
+              (walletDeductions.get(alloc.walletId) ?? 0) + take
+            );
+            remainingToPay -= take;
+          }
+        }
+        if (remainingToPay > 0) {
+          const extraWalletId = payload.topUpWalletId || wallets.find((w) => w.isActive)?.id || '';
+          const extraWallet = wallets.find((w) => w.id === extraWalletId);
+          const extraAvail = getWalletAvailableBalance(extraWalletId);
+          if (!extraWallet || !extraWallet.isActive || extraAvail < remainingToPay) {
+            notify({
+              type: 'error',
+              title: 'Kekurangan Dana Pembelian',
+              message: `Nominal pembelian melebihi alokasi target sebesar ${formatRupiah(remainingToPay)} dan saldo tersedia dompet tambahan tidak mencukupi.`,
+            });
+            return false;
+          }
+          walletDeductions.set(
+            extraWalletId,
+            (walletDeductions.get(extraWalletId) ?? 0) + remainingToPay
+          );
+        }
+      }
+
+      // 1. Catat transaksi pengeluaran nyata (sekali saja, tanpa double deduction)
+      const newExpenses: ExpenseRecord[] = [];
+      let idx = 0;
+      walletDeductions.forEach((amt, wid) => {
+        idx += 1;
+        newExpenses.push({
+          id: `exp-buy-${Date.now()}-${idx}`,
+          title:
+            walletDeductions.size > 1
+              ? `${payload.title} (${getWalletName(wid)})`
+              : payload.title,
+          kind: 'TIDAK_RUTIN',
+          category: payload.category,
+          amount: amt,
+          date: payload.purchaseDate,
+          status: 'LUNAS',
+          walletId: wid,
+          notes:
+            payload.notes ||
+            `Pembelian dari Target Tabungan "${goal.name}" (alokasi dilepas otomatis)`,
+        });
+      });
+
+      setExpenses((prev) => [...newExpenses, ...prev]);
+
+      // 2. Kurangi saldo aktual dompet sesuai pengeluaran aktual (1x)
+      setWallets((prev) =>
+        prev.map((w) => {
+          const deduction = walletDeductions.get(w.id) ?? 0;
+          return deduction > 0
+            ? { ...w, currentBalance: w.currentBalance - deduction }
+            : w;
+        })
+      );
+
+      // 3. Kurangi/lepaskan seluruh alokasi target ini agar sisa dana kembali ke saldo tersedia
+      setSavingsAllocations((prev) =>
+        prev.map((a) =>
+          a.goalId === goalId ? { ...a, allocatedAmount: 0, updatedAt: now } : a
+        )
+      );
+
+      // 4. Tandai target SUDAH_DIBELI
+      setSavingsGoals((prev) =>
+        prev.map((g) =>
+          g.id === goalId ? { ...g, status: 'SUDAH_DIBELI', updatedAt: now } : g
+        )
+      );
+
+      const surplusReturned = Math.max(0, totalAllocated - payload.actualAmount);
+      setSavingsAuditLogs((prev) => [
+        {
+          id: `sal-${Date.now()}`,
+          goalId,
+          action: 'BARANG_DIBELI',
+          previousAmount: totalAllocated,
+          newAmount: payload.actualAmount,
+          description: `Target "${goal.name}" dibeli senilai ${formatRupiah(payload.actualAmount)} (dicatat ke Pengeluaran).${surplusReturned > 0 ? ` Sisa alokasi ${formatRupiah(surplusReturned)} kembali ke saldo tersedia.` : ''}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'success',
+        title: 'Pembelian Dicatat & Target Selesai',
+        message:
+          surplusReturned > 0
+            ? `Pengeluaran ${formatRupiah(payload.actualAmount)} dicatat. Sisa alokasi ${formatRupiah(surplusReturned)} kembali tersedia.`
+            : `Pengeluaran ${formatRupiah(payload.actualAmount)} berhasil dicatat tanpa pengurangan ganda.`,
+      });
+      return true;
+    },
+    [
+      savingsGoals,
+      savingsAllocations,
+      wallets,
+      getWalletAvailableBalance,
+      getWalletName,
+      notify,
+    ]
+  );
+
   // --- Backup & Settings ---
   const runManualBackup = useCallback(
     (folderPath?: string) => {
@@ -864,6 +1720,10 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     setNotifications(INITIAL_NOTIFICATIONS);
     setBackupLogs(INITIAL_BACKUP_LOGS);
     setSettings(INITIAL_SETTINGS);
+    setSavingsGoals(INITIAL_SAVINGS_GOALS);
+    setSavingsAllocations(INITIAL_SAVINGS_ALLOCATIONS);
+    setSavingsContributions(INITIAL_SAVINGS_CONTRIBUTIONS);
+    setSavingsAuditLogs(INITIAL_SAVINGS_AUDIT_LOGS);
     notify({
       type: 'info',
       title: 'Data Dummy Direset',
@@ -886,12 +1746,19 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     notifications,
     backupLogs,
     settings,
+    savingsGoals,
+    savingsAllocations,
+    savingsContributions,
+    savingsAuditLogs,
     toasts,
     quickAddType,
     setQuickAddType,
     notify,
     dismissToast,
     getWalletName,
+    getWalletAllocatedAmount,
+    getWalletAvailableBalance,
+    getGoalProgress,
     addWallet,
     updateWallet,
     addIncome,
@@ -912,6 +1779,13 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     moveQueueOrder,
     markNotificationRead,
     markAllNotificationsRead,
+    addSavingsGoal,
+    updateSavingsGoal,
+    updateSavingsGoalStatus,
+    addSavingsContribution,
+    editSavingsContribution,
+    cancelSavingsContribution,
+    markGoalAsPurchased,
     runManualBackup,
     runSimulatedRestore,
     updateSettings,

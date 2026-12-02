@@ -67,22 +67,38 @@ const quickDebtSchema = z.object({
   notes: z.string().optional(),
 });
 
+const quickSavingsContributionSchema = z.object({
+  goalId: z.string().min(1, 'Target tabungan wajib dipilih'),
+  walletId: z.string().min(1, 'Dompet sumber wajib dipilih'),
+  contributionDate: z.string().min(1, 'Tanggal setoran wajib diisi'),
+  amount: z.coerce.number().positive('Nominal setoran harus lebih dari 0'),
+  note: z.string().optional(),
+});
+
 export function QuickAddModal() {
   const {
     quickAddType,
     setQuickAddType,
     wallets,
+    savingsGoals,
     settings,
     addIncome,
     addExpense,
     addTransfer,
     addDonation,
     addDebt,
+    addSavingsContribution,
+    getWalletAvailableBalance,
+    getGoalProgress,
   } = useFincopStore();
 
-  const defaultWalletId = wallets[0]?.id ?? '';
+  const defaultWalletId = wallets.find((w) => w.isActive)?.id ?? wallets[0]?.id ?? '';
   const secondWalletId = wallets[1]?.id ?? defaultWalletId;
   const todayStr = '2026-11-18';
+  const eligibleGoals = savingsGoals.filter(
+    (g) => g.status === 'AKTIF' || g.status === 'TERCAPAI' || g.status === 'DITUNDA'
+  );
+  const defaultGoalId = eligibleGoals[0]?.id ?? '';
 
   const incomeForm = useForm({
     resolver: zodResolver(quickIncomeSchema),
@@ -145,6 +161,17 @@ export function QuickAddModal() {
     },
   });
 
+  const savingsContributionForm = useForm({
+    resolver: zodResolver(quickSavingsContributionSchema),
+    defaultValues: {
+      goalId: defaultGoalId,
+      walletId: defaultWalletId,
+      contributionDate: todayStr,
+      amount: 0,
+      note: '',
+    },
+  });
+
   useEffect(() => {
     if (!quickAddType) return;
     incomeForm.reset();
@@ -152,6 +179,13 @@ export function QuickAddModal() {
     transferForm.reset();
     donationForm.reset();
     debtForm.reset();
+    savingsContributionForm.reset({
+      goalId: defaultGoalId,
+      walletId: defaultWalletId,
+      contributionDate: todayStr,
+      amount: 0,
+      note: '',
+    });
   }, [quickAddType]);
 
   const donationAmountWatch = Number(donationForm.watch('amount') || 0);
@@ -160,12 +194,22 @@ export function QuickAddModal() {
       ? calculateMatchAllocation(donationAmountWatch, settings.pricePerMatch)
       : { matchCount: 0, remainderRupiah: 0 };
 
+  const selectedGoalIdWatch = savingsContributionForm.watch('goalId');
+  const selectedWalletIdWatch = savingsContributionForm.watch('walletId');
+  const selectedGoalProgress = selectedGoalIdWatch
+    ? getGoalProgress(selectedGoalIdWatch)
+    : null;
+  const selectedWalletAvailable = selectedWalletIdWatch
+    ? getWalletAvailableBalance(selectedWalletIdWatch)
+    : 0;
+
   const titleMap = {
     income: 'Quick Add: Pemasukan Baru',
     expense: 'Quick Add: Pengeluaran Tidak Rutin',
     transfer: 'Quick Add: Transfer Antar-Dompet',
     donation: 'Quick Add: Donasi Live Streaming',
     debt: 'Quick Add: Catat Utang / Piutang',
+    savings_contribution: 'Quick Add: Setoran Target Tabungan',
   };
 
   if (!quickAddType) return null;
@@ -247,6 +291,17 @@ export function QuickAddModal() {
                     notes: data.notes,
                   });
                   setQuickAddType(null);
+                })();
+              } else if (quickAddType === 'savings_contribution') {
+                void savingsContributionForm.handleSubmit((data) => {
+                  const ok = addSavingsContribution({
+                    goalId: data.goalId,
+                    walletId: data.walletId,
+                    amount: Number(data.amount),
+                    contributionDate: data.contributionDate,
+                    note: data.note,
+                  });
+                  if (ok) setQuickAddType(null);
                 })();
               }
             }}
@@ -461,6 +516,66 @@ export function QuickAddModal() {
             <Input label="Jatuh Tempo" type="date" {...debtForm.register('dueDate')} />
           </div>
           <Input label="Keterangan" placeholder="Opsional" {...debtForm.register('notes')} />
+        </form>
+      ) : null}
+
+      {quickAddType === 'savings_contribution' ? (
+        <form className="space-y-3" onSubmit={(e) => e.preventDefault()}>
+          {eligibleGoals.length === 0 ? (
+            <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-3 py-4 text-[13px] text-[#787774] dark:border-[#343434] dark:bg-[#191919] dark:text-[#9B9B9B]">
+              Belum ada target tabungan aktif. Buat target tabungan terlebih dahulu di menu Target Tabungan.
+            </div>
+          ) : (
+            <>
+              <Select
+                label="Target Tabungan"
+                options={eligibleGoals.map((g) => ({
+                  value: g.id,
+                  label: `${g.name} (${g.category})`,
+                }))}
+                error={savingsContributionForm.formState.errors.goalId?.message}
+                {...savingsContributionForm.register('goalId')}
+              />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <WalletSelector
+                  label="Dompet Sumber"
+                  error={savingsContributionForm.formState.errors.walletId?.message}
+                  {...savingsContributionForm.register('walletId')}
+                />
+                <Input
+                  label="Tanggal Setoran"
+                  type="date"
+                  error={savingsContributionForm.formState.errors.contributionDate?.message}
+                  {...savingsContributionForm.register('contributionDate')}
+                />
+              </div>
+              <CurrencyInput
+                label="Nominal Setoran"
+                error={savingsContributionForm.formState.errors.amount?.message}
+                {...savingsContributionForm.register('amount')}
+              />
+              <Input
+                label="Catatan"
+                placeholder="Opsional, misal alokasi dari proyek"
+                {...savingsContributionForm.register('note')}
+              />
+              <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-3 py-2 text-[12px] text-[#787774] dark:border-[#343434] dark:bg-[#191919] dark:text-[#9B9B9B]">
+                Saldo tersedia dompet:{' '}
+                <span className="font-mono font-semibold text-[#252525] dark:text-[#E6E6E6]">
+                  {formatRupiah(selectedWalletAvailable)}
+                </span>
+                {selectedGoalProgress ? (
+                  <>
+                    {' '}
+                    · Sisa target:{' '}
+                    <span className="font-mono font-semibold text-[#E87932]">
+                      {formatRupiah(selectedGoalProgress.remainingAmount)}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+            </>
+          )}
         </form>
       ) : null}
     </FormModal>

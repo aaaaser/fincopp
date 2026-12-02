@@ -13,6 +13,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
+  Target,
   Wallet,
   WalletCards,
 } from 'lucide-react';
@@ -54,6 +55,7 @@ export function AppSidebar({ collapsed, onToggleCollapse }: AppSidebarProps) {
         { path: '/pengeluaran', label: 'Pengeluaran', icon: ArrowUpRight },
         { path: '/transfer', label: 'Transfer Dompet', icon: ArrowLeftRight },
         { path: '/utang-piutang', label: 'Utang & Piutang', icon: HandCoins },
+        { path: '/target-tabungan', label: 'Target Tabungan', icon: Target },
       ],
     },
     {

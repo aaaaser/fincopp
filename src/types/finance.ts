@@ -147,7 +147,8 @@ export type NotificationCategory =
   | 'TAGIHAN_MENDEKATI'
   | 'TAGIHAN_TERLAMBAT'
   | 'UTANG_MENDEKATI'
-  | 'PIUTANG_MENDEKATI';
+  | 'PIUTANG_MENDEKATI'
+  | 'TARGET_TERCAPAI';
 
 export interface NotificationItem {
   id: string;
@@ -184,3 +185,84 @@ export interface AppSettingsState {
   autoBackupFolder: string;
   backupRetentionDays: number;
 }
+
+export type SavingsCategory =
+  | 'Elektronik'
+  | 'Kendaraan'
+  | 'Pendidikan'
+  | 'Liburan'
+  | 'Kebutuhan pribadi'
+  | 'Peralatan kerja'
+  | 'Lainnya';
+
+export type SavingsPriority = 'RENDAH' | 'SEDANG' | 'TINGGI';
+
+export type SavingsGoalStatus =
+  | 'AKTIF'
+  | 'TERCAPAI'
+  | 'DITUNDA'
+  | 'DIBATALKAN'
+  | 'SELESAI'
+  | 'SUDAH_DIBELI';
+
+export interface SavingsGoal {
+  id: string;
+  name: string;
+  imagePath?: string;
+  category: SavingsCategory;
+  description: string;
+  targetAmount: number;
+  startDate: string; // YYYY-MM-DD
+  targetDate: string; // YYYY-MM-DD
+  priority: SavingsPriority;
+  notes?: string;
+  status: SavingsGoalStatus;
+  linkedWalletIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SavingsGoalAllocation {
+  id: string;
+  goalId: string;
+  walletId: string;
+  allocatedAmount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SavingsContributionStatus = 'VALID' | 'DIBATALKAN';
+
+export interface SavingsContribution {
+  id: string;
+  goalId: string;
+  walletId: string;
+  amount: number;
+  contributionDate: string; // YYYY-MM-DD
+  note?: string;
+  status: SavingsContributionStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SavingsAuditAction =
+  | 'TARGET_DIBUAT'
+  | 'TARGET_DIUBAH'
+  | 'STATUS_DIUBAH'
+  | 'SETORAN_DITAMBAH'
+  | 'SETORAN_DIUBAH'
+  | 'SETORAN_DIBATALKAN'
+  | 'ALOKASI_DILEPAS'
+  | 'BARANG_DIBELI';
+
+export interface SavingsAuditLog {
+  id: string;
+  goalId: string;
+  action: SavingsAuditAction;
+  walletId?: string;
+  previousAmount?: number;
+  newAmount?: number;
+  description: string;
+  createdAt: string;
+}
+

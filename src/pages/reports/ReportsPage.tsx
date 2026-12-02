@@ -7,6 +7,7 @@ import { StatCard } from '../../components/common/StatCard';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { Button } from '../../components/ui/Button';
 import { useFincopStore } from '../../hooks/useFincopStore';
+import { SAVINGS_STATUS_META } from '../savings/SavingsStatusHelpers';
 import { formatRupiah } from '../../utils/currency';
 import { formatTanggalSingkat, isDateInRange, type ReportPeriodPreset } from '../../utils/date';
 
@@ -28,7 +29,13 @@ export function ReportsPage() {
     donations,
     sortedActiveQueue,
     matchHistory,
+    savingsGoals,
+    savingsAllocations,
+    savingsContributions,
     getWalletName,
+    getWalletAllocatedAmount,
+    getWalletAvailableBalance,
+    getGoalProgress,
     notify,
   } = useFincopStore();
 
@@ -101,6 +108,40 @@ export function ReportsPage() {
   const totalRemainingMatches = useMemo(
     () => sortedActiveQueue.reduce((s, q) => s + q.remainingMatches, 0),
     [sortedActiveQueue]
+  );
+
+  const activeSavingsGoals = useMemo(
+    () => savingsGoals.filter((g) => g.status === 'AKTIF' || g.status === 'DITUNDA'),
+    [savingsGoals]
+  );
+
+  const achievedSavingsGoals = useMemo(
+    () =>
+      savingsGoals.filter(
+        (g) =>
+          g.status === 'TERCAPAI' ||
+          g.status === 'SELESAI' ||
+          g.status === 'SUDAH_DIBELI'
+      ),
+    [savingsGoals]
+  );
+
+  const cancelledSavingsGoals = useMemo(
+    () => savingsGoals.filter((g) => g.status === 'DIBATALKAN'),
+    [savingsGoals]
+  );
+
+  const totalAllocatedSavings = useMemo(
+    () => savingsAllocations.reduce((s, a) => s + a.allocatedAmount, 0),
+    [savingsAllocations]
+  );
+
+  const filteredSavingsContributions = useMemo(
+    () =>
+      savingsContributions.filter((c) =>
+        isDateInRange(c.contributionDate, preset, startDate, endDate)
+      ),
+    [savingsContributions, preset, startDate, endDate]
   );
 
   const handleSimulatedExport = (format: 'CSV' | 'Excel' | 'PDF') => {
@@ -234,8 +275,9 @@ export function ReportsPage() {
               <tr className="border-b border-[#E9E9E7] bg-[#F7F7F5] text-[12px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
                 <th className="px-4 py-2 font-medium">Dompet</th>
                 <th className="px-4 py-2 font-medium">Jenis</th>
-                <th className="px-4 py-2 text-right font-medium">Saldo Awal</th>
-                <th className="px-4 py-2 text-right font-medium">Saldo Kini</th>
+                <th className="px-4 py-2 text-right font-medium">Saldo Aktual</th>
+                <th className="px-4 py-2 text-right font-medium">Dialokasikan</th>
+                <th className="px-4 py-2 text-right font-medium">Tersedia</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E9E9E7] dark:divide-[#343434]">
@@ -243,11 +285,14 @@ export function ReportsPage() {
                 <tr key={w.id}>
                   <td className="px-4 py-2.5 font-medium">{w.name}</td>
                   <td className="px-4 py-2.5 text-[#787774] dark:text-[#9B9B9B]">{w.type}</td>
-                  <td className="px-4 py-2.5 text-right font-mono">
-                    {formatRupiah(w.initialBalance)}
-                  </td>
                   <td className="px-4 py-2.5 text-right font-mono font-semibold">
                     {formatRupiah(w.currentBalance)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono text-[#E87932]">
+                    {formatRupiah(getWalletAllocatedAmount(w.id))}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-mono font-medium text-[#448361]">
+                    {formatRupiah(getWalletAvailableBalance(w.id))}
                   </td>
                 </tr>
               ))}
@@ -337,6 +382,140 @@ export function ReportsPage() {
                 <tr>
                   <td colSpan={5} className="px-4 py-6 text-center text-[13px] text-[#787774]">
                     Tidak ada transfer internal pada periode ini.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Laporan Target Tabungan (Wishlist) */}
+      <section className="rounded-none border border-[#E9E9E7] bg-[#FFFFFF] dark:border-[#343434] dark:bg-[#191919]">
+        <div className="border-b border-[#E9E9E7] px-4 py-3 dark:border-[#343434]">
+          <h2 className="text-[15px] font-semibold">Laporan Target Tabungan (Wishlist)</h2>
+          <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+            Rekap target aktif, total alokasi dana per dompet, progres pencapaian, target tercapai, target dibatalkan, serta riwayat setoran.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 border-b border-[#E9E9E7] p-4 sm:grid-cols-2 lg:grid-cols-4 dark:border-[#343434]">
+          <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] p-3 dark:border-[#343434] dark:bg-[#202020]">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">Target Aktif / Ditunda</p>
+            <p className="mt-1 font-mono text-[18px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+              {activeSavingsGoals.length} Target
+            </p>
+          </div>
+          <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] p-3 dark:border-[#343434] dark:bg-[#202020]">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">Total Dana Dialokasikan</p>
+            <p className="mt-1 font-mono text-[18px] font-semibold text-[#E87932]">
+              {formatRupiah(totalAllocatedSavings)}
+            </p>
+          </div>
+          <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] p-3 dark:border-[#343434] dark:bg-[#202020]">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">Target Tercapai / Dibeli</p>
+            <p className="mt-1 font-mono text-[18px] font-semibold text-[#448361]">
+              {achievedSavingsGoals.length} Target
+            </p>
+          </div>
+          <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] p-3 dark:border-[#343434] dark:bg-[#202020]">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">Target Dibatalkan</p>
+            <p className="mt-1 font-mono text-[18px] font-semibold text-[#D44C47]">
+              {cancelledSavingsGoals.length} Target
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto border-b border-[#E9E9E7] dark:border-[#343434]">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-[#E9E9E7] bg-[#F7F7F5] text-[12px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+                <th className="px-4 py-2 font-medium">Target Tabungan</th>
+                <th className="px-4 py-2 font-medium">Kategori</th>
+                <th className="px-4 py-2 font-medium">Status</th>
+                <th className="px-4 py-2 text-right font-medium">Terkumpul</th>
+                <th className="px-4 py-2 text-right font-medium">Target</th>
+                <th className="px-4 py-2 text-right font-medium">Sisa</th>
+                <th className="px-4 py-2 text-right font-medium">Progres</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E9E9E7] dark:divide-[#343434]">
+              {savingsGoals.map((g) => {
+                const p = getGoalProgress(g.id);
+                const statusMeta = SAVINGS_STATUS_META[g.status];
+                return (
+                  <tr key={g.id}>
+                    <td className="px-4 py-2.5 font-medium">{g.name}</td>
+                    <td className="px-4 py-2.5 text-[#787774] dark:text-[#9B9B9B]">{g.category}</td>
+                    <td className="px-4 py-2.5">
+                      <StatusBadge tone={statusMeta.tone}>{statusMeta.label}</StatusBadge>
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono">
+                      {formatRupiah(p?.totalCollected ?? 0)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono">
+                      {formatRupiah(g.targetAmount)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono">
+                      {formatRupiah(p?.remainingAmount ?? g.targetAmount)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono font-medium">
+                      {(p?.percentage ?? 0).toFixed(1)}%
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="px-4 py-2.5 text-[13px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+          Riwayat Setoran Tabungan (Periode Terpilih)
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-t border-[#E9E9E7] bg-[#F7F7F5] text-[12px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+                <th className="px-4 py-2 font-medium">Tanggal</th>
+                <th className="px-4 py-2 font-medium">Target</th>
+                <th className="px-4 py-2 font-medium">Dompet Sumber</th>
+                <th className="px-4 py-2 font-medium">Status</th>
+                <th className="px-4 py-2 font-medium">Catatan</th>
+                <th className="px-4 py-2 text-right font-medium">Nominal</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E9E9E7] dark:divide-[#343434]">
+              {filteredSavingsContributions.map((c) => {
+                const goal = savingsGoals.find((g) => g.id === c.goalId);
+                return (
+                  <tr key={c.id}>
+                    <td className="px-4 py-2 text-[#787774] tabular-nums dark:text-[#9B9B9B]">
+                      {formatTanggalSingkat(c.contributionDate)}
+                    </td>
+                    <td className="px-4 py-2 font-medium">{goal?.name ?? c.goalId}</td>
+                    <td className="px-4 py-2">{getWalletName(c.walletId)}</td>
+                    <td className="px-4 py-2">
+                      <StatusBadge tone={c.status === 'VALID' ? 'success' : 'danger'}>
+                        {c.status === 'VALID' ? 'Valid' : 'Dibatalkan'}
+                      </StatusBadge>
+                    </td>
+                    <td className="px-4 py-2 text-[#787774] dark:text-[#9B9B9B]">
+                      {c.note || '-'}
+                    </td>
+                    <td
+                      className={`px-4 py-2 text-right font-mono ${
+                        c.status === 'DIBATALKAN' ? 'line-through text-[#787774]' : ''
+                      }`}
+                    >
+                      {formatRupiah(c.amount)}
+                    </td>
+                  </tr>
+                );
+              })}
+              {filteredSavingsContributions.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-6 text-center text-[13px] text-[#787774]">
+                    Tidak ada setoran tabungan pada periode terpilih.
                   </td>
                 </tr>
               ) : null}

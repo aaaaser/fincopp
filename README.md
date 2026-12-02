@@ -13,8 +13,9 @@
 - **Manajemen Pemasukan & Pengeluaran**: CRUD lengkap dengan pembatalan historis (*soft cancel*), pemisahan pengeluaran rutin (WiFi, Listrik, BPJS, Langganan aplikasi, Hosting, VPS, Domain) dan tidak rutin, jadwal otomatis periode berikutnya, serta proteksi anti pembayaran ganda.
 - **Utang & Piutang + Cicilan**: Pencatatan kewajiban & tagihan pihak lain dengan pembayaran bertahap per dompet yang memperbarui buku kas secara atomik.
 - **Donasi Live Streaming & Antrean Mabar FIFO**: Input manual donasi TikTok/YouTube (`1 match = Rp1.000`, `FLOOR(Nominal / 1.000)` + sisa nominal), antrean mabar FIFO otomatis, prioritas manual, serta penyelesaian match berbasis database transaction.
+- **Target Tabungan (Wishlist)**: Perencanaan wishlist bertahap dengan alokasi dana multi-dompet (*reserved funds* anti *double counting*), pencatatan/edit/pembatalan setoran beraudit, grafik pertumbuhan kumulatif, estimasi indikatif pencapaian, dan konversi pembelian nyata tanpa pemotongan saldo ganda.
 - **Laporan & Ekspor**: Filter periode, dompet, dan kategori dengan ekspor ke **CSV**, **Excel**, dan **PDF**.
-- **Notifikasi Desktop**: Pengingat tagihan rutin, utang, dan piutang via **Electron Notification API** tanpa duplikasi.
+- **Notifikasi Desktop**: Pengingat tagihan rutin, utang, piutang, dan pencapaian target tabungan via **Electron Notification API** tanpa duplikasi.
 - **Backup & Restore Database**: Backup manual, backup terjadwal otomatis dengan retensi, dan restore aman menggunakan backup pengaman.
 
 ---
@@ -163,21 +164,22 @@ npm run db:check
 
 ## 14. Status Tahap Saat Ini — UI Prototype (Tahap 1)
 
-Saat ini antarmuka **FINCOP (Finansial Ucopp)** berjalan sebagai **UI Prototype interaktif lengkap (13 halaman)** dengan data dummy Rupiah (`IDR`) yang dikelola pada *local state* (`FincopStoreProvider`) tanpa koneksi langsung ke MySQL 8:
+Saat ini antarmuka **FINCOP (Finansial Ucopp)** berjalan sebagai **UI Prototype interaktif lengkap (14 halaman utama + halaman detail target tabungan)** dengan data dummy Rupiah (`IDR`) yang dikelola pada *local state* (`FincopStoreProvider`) serta dukungan skema Prisma MySQL 8 sebanyak **21 tabel**:
 
-1. **Dashboard (`/`)**: Total saldo gabungan, pemasukan & pengeluaran bulanan, total utang/piutang, total donasi live stream, antrean & sisa match, grafik arus kas vs kategori, saldo dompet, tagihan jatuh tempo, transaksi terbaru, pengingat utang/piutang, dan antrean mabar.
-2. **Dompet (`/dompet`)**: Multi-dompet (`Bank`, `Tunai`, `E-wallet`, `Lainnya`), tambah/edit dompet, filter jenis, dan modal histori transaksi per dompet.
+1. **Dashboard (`/`)**: Total saldo gabungan (beserta rincian saldo tersedia vs alokasi tabungan), pemasukan & pengeluaran bulanan, total utang/piutang, total donasi live stream, antrean & sisa match, grafik arus kas vs kategori, saldo dompet, tagihan jatuh tempo, transaksi terbaru, pengingat utang/piutang, antrean mabar, dan ringkasan target tabungan.
+2. **Dompet (`/dompet`)**: Multi-dompet (`Bank`, `Tunai`, `E-wallet`, `Lainnya`), rincian Saldo Aktual, Dana Dialokasikan (Tabungan), dan Saldo Tersedia, tambah/edit dompet, filter jenis, dan modal histori transaksi per dompet.
 3. **Pemasukan (`/pemasukan`)**: CRUD pemasukan, filter kategori/dompet/pencarian, dan rekap bulanan serta tahunan.
 4. **Pengeluaran (`/pengeluaran`)**: Tab *Pengeluaran Tidak Rutin* & *Pengeluaran Rutin & Pengingat*, badge `Terlambat` / `Mendekati` / `Lunas`, serta tombol `Tandai Sudah Dibayar` yang memperbarui saldo dan menjadwalkan periode berikutnya.
-5. **Transfer Dompet (`/transfer`)**: Transfer saldo antar-dompet dengan validasi saldo dan dompet asal/tujuan berbeda tanpa memengaruhi total pemasukan/pengeluaran.
-6. **Utang & Piutang (`/utang-piutang`)**: Tab Utang & Piutang, modal detail riwayat cicilan, dan modal bayar cicilan/pelunasan.
-7. **Donasi Live Stream (`/donasi`)**: Input manual TikTok/YouTube, pratinjau konversi otomatis (`1 match = Rp1.000` + sisa nominal), dan sinkronisasi saldo dompet penerima tanpa pencatatan ganda ke Pemasukan.
-8. **Antrean Mabar (`/antrean-mabar`)**: Antrean FIFO + prioritas manual, `Mulai Match`, `Selesaikan Match` manual tanpa timer, geser urutan, dan `Batalkan Antrean`.
-9. **Riwayat Mabar (`/riwayat-mabar`)**: Arsip match selesai & dibatalkan beserta filter tanggal dan platform.
-10. **Laporan (`/laporan`)**: Filter preset (`Hari Ini`, `Minggu Ini`, `Bulan Ini`, `Tahun Ini`, `Rentang Khusus`), grafik kategori, ringkasan saldo/utang/match, dan simulasi ekspor CSV/Excel/PDF.
-11. **Notifikasi (`/notifikasi`)**: Pengelompokan tagihan terlambat, tagihan mendekati jatuh tempo, utang/piutang jatuh tempo, dan tandai dibaca.
-12. **Backup & Restore (`/backup-restore`)**: Simulasi backup manual, pengaturan jadwal backup otomatis, riwayat backup, dan simulasi restore dengan konfirmasi pengaman.
-13. **Pengaturan (`/pengaturan`)**: Profil aplikasi, tema Light/Dark, mata uang IDR, preferensi notifikasi, harga per match, pengaturan FIFO, serta tombol **Reset Data Dummy**.
+5. **Transfer Dompet (`/transfer`)**: Transfer saldo antar-dompet dengan validasi saldo tersedia dan dompet asal/tujuan berbeda tanpa memengaruhi total pemasukan/pengeluaran.
+6. **Target Tabungan (`/target-tabungan` & `/target-tabungan/:id`)**: Daftar target tabungan (tampilan Kartu & Tabel), form target dengan foto/upload gambar, alokasi multi-dompet, setoran bertahap dengan jejak audit (`savings_audit_logs`), grafik pertumbuhan tabungan, estimasi indikatif tercapai, pembatalan tanpa hapus permanen, dan aksi **Tandai Sudah Dibeli** yang otomatis membuat transaksi pengeluaran nyata sekali saja.
+7. **Utang & Piutang (`/utang-piutang`)**: Tab Utang & Piutang, modal detail riwayat cicilan, dan modal bayar cicilan/pelunasan.
+8. **Donasi Live Stream (`/donasi`)**: Input manual TikTok/YouTube, pratinjau konversi otomatis (`1 match = Rp1.000` + sisa nominal), dan sinkronisasi saldo dompet penerima tanpa pencatatan ganda ke Pemasukan.
+9. **Antrean Mabar (`/antrean-mabar`)**: Antrean FIFO + prioritas manual, `Mulai Match`, `Selesaikan Match` manual tanpa timer, geser urutan, dan `Batalkan Antrean`.
+10. **Riwayat Mabar (`/riwayat-mabar`)**: Arsip match selesai & dibatalkan beserta filter tanggal dan platform.
+11. **Laporan (`/laporan`)**: Filter preset (`Hari Ini`, `Minggu Ini`, `Bulan Ini`, `Tahun Ini`, `Rentang Khusus`), grafik kategori, ringkasan saldo/alokasi/utang/match, laporan Target Tabungan & setoran, dan simulasi ekspor CSV/Excel/PDF.
+12. **Notifikasi (`/notifikasi`)**: Pengelompokan tagihan terlambat, tagihan mendekati jatuh tempo, utang/piutang jatuh tempo, pencapaian target tabungan (`TARGET_TERCAPAI`), dan tandai dibaca.
+13. **Backup & Restore (`/backup-restore`)**: Simulasi backup manual, pengaturan jadwal backup otomatis, riwayat backup, dan simulasi restore dengan konfirmasi pengaman.
+14. **Pengaturan (`/pengaturan`)**: Profil aplikasi, tema Light/Dark, mata uang IDR, preferensi notifikasi, harga per match, pengaturan FIFO, serta tombol **Reset Data Dummy**.
 
 *Pintasan Keyboard*: Tekan **`Ctrl + K`** (atau **`Cmd + K`**) untuk membuka pencarian cepat lintas halaman dan transaksi, atau gunakan tombol **`+ Tambah`** di header untuk Quick Add.
 

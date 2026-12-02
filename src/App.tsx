@@ -12,6 +12,8 @@ import { MatchHistoryPage } from './pages/match-history/MatchHistoryPage';
 import { NotificationsPage } from './pages/notifications/NotificationsPage';
 import { QueuePage } from './pages/queue/QueuePage';
 import { ReportsPage } from './pages/reports/ReportsPage';
+import { SavingsGoalDetailPage } from './pages/savings/SavingsGoalDetailPage';
+import { SavingsGoalsPage } from './pages/savings/SavingsGoalsPage';
 import { SettingsPage } from './pages/settings/SettingsPage';
 import { TransfersPage } from './pages/transfers/TransfersPage';
 import { WalletsPage } from './pages/wallets/WalletsPage';
@@ -30,6 +32,8 @@ export default function App() {
             <Route path="/pengeluaran" element={<ExpensesPage />} />
             <Route path="/transfer" element={<TransfersPage />} />
             <Route path="/utang-piutang" element={<DebtsPage />} />
+            <Route path="/target-tabungan" element={<SavingsGoalsPage />} />
+            <Route path="/target-tabungan/:id" element={<SavingsGoalDetailPage />} />
             <Route path="/donasi" element={<DonationsPage />} />
             <Route path="/antrean-mabar" element={<QueuePage />} />
             <Route path="/riwayat-mabar" element={<MatchHistoryPage />} />

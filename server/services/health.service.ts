@@ -111,6 +111,30 @@ export const FINCOP_SCHEMA_TABLES: PrismaTableSummary[] = [
     module: 'Backup & Restore',
     description: 'Catatan histori backup manual, otomatis, dan pre-restore.',
   },
+  {
+    tableName: 'savings_goals',
+    modelName: 'SavingsGoal',
+    module: 'Target Tabungan',
+    description: 'Master target tabungan / wishlist beserta nominal target, kategori, prioritas, dan status.',
+  },
+  {
+    tableName: 'savings_goal_allocations',
+    modelName: 'SavingsGoalAllocation',
+    module: 'Target Tabungan',
+    description: 'Relasi alokasi dana cadangan per dompet untuk masing-masing target tabungan.',
+  },
+  {
+    tableName: 'savings_contributions',
+    modelName: 'SavingsContribution',
+    module: 'Target Tabungan',
+    description: 'Riwayat setoran bertahap target tabungan dengan status valid atau dibatalkan tanpa hapus permanen.',
+  },
+  {
+    tableName: 'savings_audit_logs',
+    modelName: 'SavingsAuditLog',
+    module: 'Target Tabungan',
+    description: 'Jejak audit perubahan setoran, pelepasan alokasi, perubahan status, dan konversi pembelian.',
+  },
 ];
 
 export async function getSystemHealthStatus() {
@@ -120,8 +144,8 @@ export async function getSystemHealthStatus() {
     application: {
       name: 'FINCOP',
       subtitle: 'FINANSIAL UCOPP',
-      version: '0.2.0',
-      stage: 'Fase 1 & Fase 2 — Fondasi, Skema 17 Tabel, Migrasi & Sistem Ledger',
+      version: '0.4.0',
+      stage: 'UI Prototype + Skema 21 Tabel MySQL 8 (termasuk Target Tabungan / Wishlist)',
       environment: env.NODE_ENV,
       nodeVersion: process.version,
       uptimeSeconds: Math.floor(process.uptime()),
