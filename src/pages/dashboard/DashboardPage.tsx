@@ -20,9 +20,7 @@ import { StatusBadge } from '../../components/common/StatusBadge';
 import { Button } from '../../components/ui/Button';
 import { useFincopStore } from '../../hooks/useFincopStore';
 import { formatRupiah } from '../../utils/currency';
-import { formatTanggalSingkat } from '../../utils/date';
-
-const CURRENT_MONTH_PREFIX = '2026-11';
+import { formatTanggalSingkat, getTodayIsoDate } from '../../utils/date';
 
 export function DashboardPage() {
   const {
@@ -57,20 +55,30 @@ export function DashboardPage() {
 
   const totalAvailable = Math.max(0, totalBalance - totalAllocated);
 
+  const currentMonthPrefix = getTodayIsoDate().slice(0, 7);
+  const currentMonthLabel = useMemo(
+    () =>
+      new Intl.DateTimeFormat('id-ID', {
+        month: 'long',
+        year: 'numeric',
+      }).format(new Date()),
+    []
+  );
+
   const monthlyIncome = useMemo(
     () =>
       incomes
-        .filter((i) => i.date.startsWith(CURRENT_MONTH_PREFIX))
+        .filter((i) => i.date.startsWith(currentMonthPrefix))
         .reduce((sum, i) => sum + i.amount, 0),
-    [incomes]
+    [incomes, currentMonthPrefix]
   );
 
   const monthlyExpense = useMemo(
     () =>
       expenses
-        .filter((e) => e.status === 'LUNAS' && e.date.startsWith(CURRENT_MONTH_PREFIX))
+        .filter((e) => e.status === 'LUNAS' && e.date.startsWith(currentMonthPrefix))
         .reduce((sum, e) => sum + e.amount, 0),
-    [expenses]
+    [expenses, currentMonthPrefix]
   );
 
   const totalUtang = useMemo(
@@ -99,16 +107,25 @@ export function DashboardPage() {
     [sortedActiveQueue]
   );
 
-  const cashFlowData = useMemo(
-    () => [
-      { label: 'Jul', pemasukan: 8200000, pengeluaran: 4900000 },
-      { label: 'Agu', pemasukan: 9100000, pengeluaran: 5300000 },
-      { label: 'Sep', pemasukan: 8750000, pengeluaran: 5150000 },
-      { label: 'Okt', pemasukan: 9800000, pengeluaran: 5600000 },
-      { label: 'Nov', pemasukan: monthlyIncome, pengeluaran: monthlyExpense },
-    ],
-    [monthlyIncome, monthlyExpense]
-  );
+  const cashFlowData = useMemo(() => {
+    const now = new Date();
+    const months: Array<{ prefix: string; label: string }> = [];
+    for (let offset = 4; offset >= 0; offset -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+      const prefix = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = new Intl.DateTimeFormat('id-ID', { month: 'short' }).format(d);
+      months.push({ prefix, label });
+    }
+    return months.map(({ prefix, label }) => ({
+      label,
+      pemasukan: incomes
+        .filter((i) => i.date.startsWith(prefix))
+        .reduce((s, i) => s + i.amount, 0),
+      pengeluaran: expenses
+        .filter((e) => e.status === 'LUNAS' && e.date.startsWith(prefix))
+        .reduce((s, e) => s + e.amount, 0),
+    }));
+  }, [incomes, expenses]);
 
   const categoryExpenseData = useMemo(() => {
     const map = new Map<string, number>();
@@ -170,7 +187,7 @@ export function DashboardPage() {
     <div className="space-y-6">
       <PageHeader
         title="Dashboard Keuangan"
-        subtitle="Ringkasan saldo multi-dompet, arus kas, tagihan jatuh tempo, utang/piutang, dan antrean mabar (UI Prototype — state lokal)."
+        subtitle="Ringkasan saldo multi-dompet, arus kas, tagihan jatuh tempo, utang/piutang, dan target tabungan terhubung MySQL."
         actions={
           <>
             <Button variant="secondary" size="sm" onClick={() => setQuickAddType('expense')}>
@@ -197,7 +214,7 @@ export function DashboardPage() {
         <StatCard
           label="Pemasukan Bulan Ini"
           value={formatRupiah(monthlyIncome)}
-          helperText="November 2026 (non-transfer)"
+          helperText={`${currentMonthLabel} (non-transfer)`}
           icon={ArrowDownLeft}
           tone="success"
         />

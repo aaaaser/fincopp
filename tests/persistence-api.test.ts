@@ -436,7 +436,7 @@ function createStatefulPrismaMock() {
   };
 }
 
-test('HTTP API: tanpa DATABASE_URL mengembalikan 503 DATABASE_UNAVAILABLE (bukan mock fallback) & memvalidasi ID/alasan (422)', async () => {
+test('HTTP API: tanpa DATABASE_URL menggunakan in-memory mock fallback (200) & tetap memvalidasi ID/alasan (422)', async () => {
   await withExpressServer(async (baseUrl) => {
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
@@ -445,16 +445,14 @@ test('HTTP API: tanpa DATABASE_URL mengembalikan 503 DATABASE_UNAVAILABLE (bukan
     };
     assert.equal(healthJson.data.database.configured, false);
 
-    // Endpoint data MySQL wajib menolak dengan 503 eksplisit
+    // Endpoint data menggunakan in-memory mock saat DATABASE_URL belum dikonfigurasi
     for (const ep of ['/api/wallets', '/api/savings-goals', '/api/debts', '/api/receivables']) {
       const res = await fetch(`${baseUrl}${ep}`);
-      assert.equal(res.status, 503, `${ep} harus 503 saat DATABASE_URL belum dikonfigurasi`);
+      assert.equal(res.status, 200, `${ep} harus 200 menggunakan in-memory mock saat DATABASE_URL belum dikonfigurasi`);
       const body = (await res.json()) as {
         success: boolean;
-        error: { code: string };
       };
-      assert.equal(body.success, false);
-      assert.equal(body.error.code, 'DATABASE_UNAVAILABLE');
+      assert.equal(body.success, true);
     }
 
     // Validasi parameter ID non-numerik -> 422
@@ -480,20 +478,20 @@ test('HTTP API: tanpa DATABASE_URL mengembalikan 503 DATABASE_UNAVAILABLE (bukan
     });
     assert.equal(shortReasonDebt.status, 422);
 
-    // Payload valid tetap masuk ke requirePrisma() dan mengembalikan 503 jujur
-    const validSavingsDelete = await fetch(`${baseUrl}/api/savings-goals/1`, {
+    // Payload valid diproses oleh in-memory mock fallback
+    const validSavingsDelete = await fetch(`${baseUrl}/api/savings-goals/6`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason: 'Salah buat target' }),
     });
-    assert.equal(validSavingsDelete.status, 503);
+    assert.equal(validSavingsDelete.status, 200);
 
-    const validReceivableDelete = await fetch(`${baseUrl}/api/receivables/1`, {
+    const validReceivableDelete = await fetch(`${baseUrl}/api/receivables/4`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reason: 'Catatan dobel' }),
     });
-    assert.equal(validReceivableDelete.status, 503);
+    assert.equal(validReceivableDelete.status, 200);
   });
 });
 

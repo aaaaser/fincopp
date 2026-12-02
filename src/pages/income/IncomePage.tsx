@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { DateRangePicker } from '../../components/common/DateRangePicker';
 import { FilterDropdown } from '../../components/common/FilterDropdown';
 import { PageHeader } from '../../components/common/PageHeader';
 import { StatCard } from '../../components/common/StatCard';
@@ -16,15 +17,20 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
 import { useFincopStore } from '../../hooks/useFincopStore';
-import type { IncomeCategory, IncomeRecord } from '../../types/finance';
+import type { IncomeRecord } from '../../types/finance';
 import { formatRupiah } from '../../utils/currency';
-import { formatTanggalSingkat } from '../../utils/date';
+import {
+  formatTanggalSingkat,
+  getTodayIsoDate,
+  isDateInTransactionPeriod,
+  type TransactionPeriodFilter,
+} from '../../utils/date';
 
-const INCOME_CATEGORIES: IncomeCategory[] = [
+const FALLBACK_INCOME_CATEGORY_NAMES = [
   'Gaji',
-  'Freelance',
   'Pekerjaan sampingan',
-  'Live streaming',
+  'Freelance',
+  'Pendapatan live streaming',
   'Bonus',
   'Hadiah',
   'Lainnya',
@@ -32,17 +38,9 @@ const INCOME_CATEGORIES: IncomeCategory[] = [
 
 const incomeSchema = z.object({
   date: z.string().min(1, 'Tanggal wajib diisi'),
-  title: z.string().min(2, 'Nama pemasukan minimal 2 karakter'),
-  category: z.enum([
-    'Gaji',
-    'Freelance',
-    'Pekerjaan sampingan',
-    'Live streaming',
-    'Bonus',
-    'Hadiah',
-    'Lainnya',
-  ]),
-  source: z.string().min(2, 'Sumber pemasukan wajib diisi'),
+  title: z.string().trim().min(2, 'Nama pemasukan minimal 2 karakter'),
+  category: z.string().min(1, 'Kategori wajib dipilih'),
+  source: z.string().trim().min(2, 'Sumber pemasukan wajib diisi'),
   amount: z.coerce.number().positive('Nominal harus lebih dari 0'),
   walletId: z.string().min(1, 'Pilih dompet tujuan'),
   notes: z.string().optional(),
@@ -50,25 +48,76 @@ const incomeSchema = z.object({
 
 type IncomeFormValues = z.infer<typeof incomeSchema>;
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `inc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function IncomePage() {
-  const { incomes, wallets, getWalletName, addIncome, updateIncome, deleteIncome } =
-    useFincopStore();
+  const {
+    incomes,
+    incomeCategories,
+    wallets,
+    getWalletName,
+    addIncome,
+    updateIncome,
+    deleteIncome,
+  } = useFincopStore();
+
+  const todayStr = getTodayIsoDate();
+  const currentMonthPrefix = todayStr.slice(0, 7);
+  const currentYearPrefix = todayStr.slice(0, 4);
+  const currentMonthLabel = useMemo(
+    () =>
+      new Intl.DateTimeFormat('id-ID', {
+        month: 'long',
+        year: 'numeric',
+      }).format(new Date()),
+    []
+  );
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [walletFilter, setWalletFilter] = useState('ALL');
+  const [periodFilter, setPeriodFilter] = useState<TransactionPeriodFilter>('ALL');
+  const [customStartDate, setCustomStartDate] = useState(`${currentMonthPrefix}-01`);
+  const [customEndDate, setCustomEndDate] = useState(todayStr);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<IncomeRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<IncomeRecord | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
 
-  const defaultWalletId = wallets[0]?.id ?? '';
+  const activeWallets = useMemo(() => wallets.filter((w) => w.isActive), [wallets]);
+  const defaultWalletId = activeWallets[0]?.id ?? wallets[0]?.id ?? '';
+
+  const categoryOptions = useMemo(() => {
+    if (incomeCategories.length > 0) {
+      return incomeCategories.map((c) => ({
+        id: c.id,
+        name: c.name,
+      }));
+    }
+    return FALLBACK_INCOME_CATEGORY_NAMES.map((name) => ({
+      id: '',
+      name,
+    }));
+  }, [incomeCategories]);
+
+  const defaultCategoryName =
+    categoryOptions.find((c) => c.name.toLowerCase() === 'freelance')?.name ??
+    categoryOptions[0]?.name ??
+    'Gaji';
 
   const form = useForm({
     resolver: zodResolver(incomeSchema),
     defaultValues: {
-      date: '2026-11-18',
+      date: todayStr,
       title: '',
-      category: 'Gaji' as IncomeCategory,
+      category: defaultCategoryName,
       source: '',
       amount: 0,
       walletId: defaultWalletId,
@@ -78,10 +127,11 @@ export function IncomePage() {
 
   const openCreateModal = () => {
     setEditing(null);
+    setIdempotencyKey(generateIdempotencyKey());
     form.reset({
-      date: '2026-11-18',
+      date: getTodayIsoDate(),
       title: '',
-      category: 'Freelance',
+      category: defaultCategoryName,
       source: '',
       amount: 0,
       walletId: defaultWalletId,
@@ -92,6 +142,7 @@ export function IncomePage() {
 
   const openEditModal = (row: IncomeRecord) => {
     setEditing(row);
+    setIdempotencyKey(generateIdempotencyKey());
     form.reset({
       date: row.date,
       title: row.title,
@@ -104,55 +155,93 @@ export function IncomePage() {
     setModalOpen(true);
   };
 
-  const handleSubmit = form.handleSubmit((raw) => {
+  const handleSubmit = form.handleSubmit(async (raw) => {
+    if (submitting) return;
     const data = raw as IncomeFormValues;
-    const payload = {
+    const matchedCat = incomeCategories.find(
+      (c) => c.name.toLowerCase() === data.category.toLowerCase()
+    );
+    const payload: Omit<IncomeRecord, 'id'> = {
       date: data.date,
-      title: data.title,
+      title: data.title.trim(),
       category: data.category,
-      source: data.source,
+      categoryId: matchedCat?.id,
+      source: data.source.trim(),
       amount: Number(data.amount),
       walletId: data.walletId,
-      notes: data.notes,
+      notes: data.notes?.trim() || undefined,
     };
-    if (editing) {
-      updateIncome(editing.id, payload);
-    } else {
-      addIncome(payload);
+
+    setSubmitting(true);
+    try {
+      const ok = editing
+        ? await updateIncome(editing.id, payload)
+        : await addIncome({ ...payload, idempotencyKey });
+      if (ok) {
+        setModalOpen(false);
+        setEditing(null);
+      }
+    } finally {
+      setSubmitting(false);
     }
-    setModalOpen(false);
   });
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await deleteIncome(deleteTarget.id, `Dihapus oleh pengguna: ${deleteTarget.title}`);
+      if (ok) {
+        setDeleteTarget(null);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const filteredRows = useMemo(() => {
     return incomes.filter((item) => {
       if (categoryFilter !== 'ALL' && item.category !== categoryFilter) return false;
       if (walletFilter !== 'ALL' && item.walletId !== walletFilter) return false;
+      if (!isDateInTransactionPeriod(item.date, periodFilter, customStartDate, customEndDate, todayStr)) {
+        return false;
+      }
       if (search.trim()) {
         const q = search.toLowerCase();
         return (
           item.title.toLowerCase().includes(q) ||
           item.source.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
           (item.notes ?? '').toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [incomes, categoryFilter, walletFilter, search]);
+  }, [
+    incomes,
+    categoryFilter,
+    walletFilter,
+    periodFilter,
+    customStartDate,
+    customEndDate,
+    todayStr,
+    search,
+  ]);
 
   const monthlyTotal = useMemo(
     () =>
       incomes
-        .filter((i) => i.date.startsWith('2026-11'))
+        .filter((i) => i.date.startsWith(currentMonthPrefix))
         .reduce((sum, i) => sum + i.amount, 0),
-    [incomes]
+    [incomes, currentMonthPrefix]
   );
 
   const annualTotal = useMemo(
     () =>
       incomes
-        .filter((i) => i.date.startsWith('2026'))
+        .filter((i) => i.date.startsWith(currentYearPrefix))
         .reduce((sum, i) => sum + i.amount, 0),
-    [incomes]
+    [incomes, currentYearPrefix]
   );
 
   const filteredTotal = useMemo(
@@ -221,7 +310,13 @@ export function IncomePage() {
       align: 'right',
       render: (r) => (
         <div className="inline-flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={() => openEditModal(r)} aria-label="Edit">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => openEditModal(r)}
+            aria-label="Edit"
+            disabled={submitting}
+          >
             <Pencil className="h-3.5 w-3.5" />
           </Button>
           <Button
@@ -230,6 +325,7 @@ export function IncomePage() {
             onClick={() => setDeleteTarget(r)}
             aria-label="Hapus"
             className="text-[#D44C47]"
+            disabled={submitting}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </Button>
@@ -242,7 +338,7 @@ export function IncomePage() {
     <div className="space-y-6">
       <PageHeader
         title="Pemasukan"
-        subtitle="Catat gaji, freelance, pekerjaan sampingan, bonus, dan pemasukan lain langsung ke dompet tujuan."
+        subtitle="Catat gaji, freelance, pekerjaan sampingan, bonus, dan pemasukan lain langsung ke MySQL dan dompet tujuan."
         actions={
           <Button variant="primary" size="sm" onClick={openCreateModal}>
             <Plus className="h-3.5 w-3.5" />
@@ -255,14 +351,14 @@ export function IncomePage() {
         <StatCard
           label="Total Pemasukan Bulan Ini"
           value={formatRupiah(monthlyTotal)}
-          helperText="November 2026"
+          helperText={currentMonthLabel}
           icon={ArrowDownLeft}
           tone="success"
         />
         <StatCard
           label="Rekap Pemasukan Tahunan"
           value={formatRupiah(annualTotal)}
-          helperText="Sepanjang tahun 2026"
+          helperText={`Sepanjang tahun ${currentYearPrefix}`}
           icon={Calendar}
           tone="default"
         />
@@ -281,16 +377,16 @@ export function IncomePage() {
         rowKey={(r) => r.id}
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Cari nama, sumber, atau catatan..."
+        searchPlaceholder="Cari nama, sumber, kategori, atau catatan..."
         filterControls={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             <FilterDropdown
               ariaLabel="Filter kategori pemasukan"
               value={categoryFilter}
               onChange={setCategoryFilter}
               options={[
                 { value: 'ALL', label: 'Semua Kategori' },
-                ...INCOME_CATEGORIES.map((c) => ({ value: c, label: c })),
+                ...categoryOptions.map((c) => ({ value: c.name, label: c.name })),
               ]}
             />
             <FilterDropdown
@@ -302,23 +398,52 @@ export function IncomePage() {
                 ...wallets.map((w) => ({ value: w.id, label: w.name })),
               ]}
             />
-          </>
+            <FilterDropdown
+              ariaLabel="Filter periode pemasukan"
+              value={periodFilter}
+              onChange={(val) => setPeriodFilter(val as TransactionPeriodFilter)}
+              options={[
+                { value: 'ALL', label: 'Semua Periode' },
+                { value: 'MONTH', label: 'Bulan Ini' },
+                { value: 'YEAR', label: 'Tahun Ini' },
+                { value: 'CUSTOM', label: 'Rentang Tanggal' },
+              ]}
+            />
+            {periodFilter === 'CUSTOM' ? (
+              <DateRangePicker
+                startDate={customStartDate}
+                endDate={customEndDate}
+                onStartDateChange={setCustomStartDate}
+                onEndDateChange={setCustomEndDate}
+              />
+            ) : null}
+          </div>
         }
-        emptyMessage="Belum ada data pemasukan yang sesuai filter."
+        emptyMessage="Belum ada data pemasukan di database MySQL yang sesuai filter."
       />
 
       <FormModal
         open={modalOpen}
         title={editing ? 'Edit Pemasukan' : 'Tambah Pemasukan Baru'}
-        subtitle="Saldo dompet tujuan akan menyesuaikan otomatis (simulasi state lokal)"
-        onClose={() => setModalOpen(false)}
+        subtitle="Disimpan permanen ke MySQL dan saldo dompet tujuan disesuaikan otomatis melalui buku kas."
+        onClose={() => {
+          if (!submitting) setModalOpen(false);
+        }}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setModalOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setModalOpen(false)}
+            >
               Batal
             </Button>
-            <Button variant="primary" onClick={handleSubmit}>
-              {editing ? 'Simpan Perubahan' : 'Simpan Pemasukan'}
+            <Button variant="primary" disabled={submitting} onClick={handleSubmit}>
+              {submitting
+                ? 'Menyimpan...'
+                : editing
+                  ? 'Simpan Perubahan'
+                  : 'Simpan Pemasukan'}
             </Button>
           </>
         }
@@ -333,7 +458,8 @@ export function IncomePage() {
             />
             <Select
               label="Kategori"
-              options={INCOME_CATEGORIES.map((c) => ({ value: c, label: c }))}
+              options={categoryOptions.map((c) => ({ value: c.name, label: c.name }))}
+              error={form.formState.errors.category?.message}
               {...form.register('category')}
             />
           </div>
@@ -357,6 +483,7 @@ export function IncomePage() {
             />
             <WalletSelector
               label="Dompet Tujuan"
+              includeInactive={Boolean(editing)}
               error={form.formState.errors.walletId?.message}
               {...form.register('walletId')}
             />
@@ -367,18 +494,19 @@ export function IncomePage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Hapus Data Pemasukan?"
+        title="Batalkan & Hapus Pemasukan?"
         message={
           deleteTarget
-            ? `Catatan "${deleteTarget.title}" senilai ${formatRupiah(deleteTarget.amount)} akan dihapus dan saldo dompet ${getWalletName(deleteTarget.walletId)} disesuaikan.`
+            ? `Catatan "${deleteTarget.title}" senilai ${formatRupiah(deleteTarget.amount)} akan dibatalkan melalui entri pembalik (reversal) di MySQL dan saldo dompet ${getWalletName(deleteTarget.walletId)} dikoreksi otomatis.`
             : ''
         }
-        confirmLabel="Ya, Hapus"
+        confirmLabel={submitting ? 'Memproses...' : 'Ya, Batalkan Pemasukan'}
         onConfirm={() => {
-          if (deleteTarget) deleteIncome(deleteTarget.id);
-          setDeleteTarget(null);
+          void handleConfirmDelete();
         }}
-        onCancel={() => setDeleteTarget(null)}
+        onCancel={() => {
+          if (!submitting) setDeleteTarget(null);
+        }}
       />
     </div>
   );

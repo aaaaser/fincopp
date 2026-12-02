@@ -80,6 +80,8 @@ export function QuickAddModal() {
     quickAddType,
     setQuickAddType,
     wallets,
+    incomeCategories,
+    expenseCategories,
     savingsGoals,
     settings,
     addIncome,
@@ -93,10 +95,11 @@ export function QuickAddModal() {
   } = useFincopStore();
 
   const [submitting, setSubmitting] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState('');
 
   const defaultWalletId = wallets.find((w) => w.isActive)?.id ?? wallets[0]?.id ?? '';
   const secondWalletId = wallets[1]?.id ?? defaultWalletId;
-  const todayStr = '2026-11-18';
+  const todayStr = new Date().toISOString().slice(0, 10);
   const eligibleGoals = savingsGoals.filter(
     (g) =>
       !g.isDeleted &&
@@ -105,12 +108,44 @@ export function QuickAddModal() {
   );
   const defaultGoalId = eligibleGoals[0]?.id ?? '';
 
+  const incomeCategoryOptions =
+    incomeCategories.length > 0
+      ? incomeCategories.map((c) => ({ id: c.id, name: c.name }))
+      : [
+          { id: '', name: 'Gaji' },
+          { id: '', name: 'Freelance' },
+          { id: '', name: 'Pekerjaan sampingan' },
+          { id: '', name: 'Pendapatan live streaming' },
+          { id: '', name: 'Bonus' },
+          { id: '', name: 'Hadiah' },
+          { id: '', name: 'Lainnya' },
+        ];
+
+  const nonRecurringCats = expenseCategories.filter((c) => !c.isRecurringType);
+  const expenseCategoryOptions =
+    nonRecurringCats.length > 0
+      ? nonRecurringCats.map((c) => ({ id: c.id, name: c.name }))
+      : [
+          { id: '', name: 'Makan' },
+          { id: '', name: 'Transportasi' },
+          { id: '', name: 'Belanja' },
+          { id: '', name: 'Hiburan' },
+          { id: '', name: 'Kebutuhan pribadi' },
+          { id: '', name: 'Lainnya' },
+        ];
+
+  const defaultIncomeCat =
+    incomeCategoryOptions.find((c) => c.name.toLowerCase() === 'freelance')?.name ??
+    incomeCategoryOptions[0]?.name ??
+    'Gaji';
+  const defaultExpenseCat = expenseCategoryOptions[0]?.name ?? 'Makan';
+
   const incomeForm = useForm({
     resolver: zodResolver(quickIncomeSchema),
     defaultValues: {
       date: todayStr,
       title: '',
-      category: 'Freelance',
+      category: defaultIncomeCat,
       source: '',
       amount: 0,
       walletId: defaultWalletId,
@@ -123,7 +158,7 @@ export function QuickAddModal() {
     defaultValues: {
       date: todayStr,
       title: '',
-      category: 'Makanan',
+      category: defaultExpenseCat,
       amount: 0,
       walletId: defaultWalletId,
       notes: '',
@@ -161,7 +196,7 @@ export function QuickAddModal() {
       partyName: '',
       initialAmount: 0,
       loanDate: todayStr,
-      dueDate: '2026-11-30',
+      dueDate: todayStr,
       notes: '',
     },
   });
@@ -180,10 +215,15 @@ export function QuickAddModal() {
   useEffect(() => {
     if (!quickAddType) return;
     setSubmitting(false);
+    setIdempotencyKey(
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `qa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    );
     incomeForm.reset({
       date: todayStr,
       title: '',
-      category: 'Freelance',
+      category: defaultIncomeCat,
       source: '',
       amount: 0,
       walletId: defaultWalletId,
@@ -192,7 +232,7 @@ export function QuickAddModal() {
     expenseForm.reset({
       date: todayStr,
       title: '',
-      category: 'Makanan',
+      category: defaultExpenseCat,
       amount: 0,
       walletId: defaultWalletId,
       notes: '',
@@ -218,7 +258,7 @@ export function QuickAddModal() {
       partyName: '',
       initialAmount: 0,
       loanDate: todayStr,
-      dueDate: '2026-11-30',
+      dueDate: todayStr,
       notes: '',
     });
     savingsContributionForm.reset({
@@ -261,7 +301,10 @@ export function QuickAddModal() {
       open={Boolean(quickAddType)}
       title={titleMap[quickAddType]}
       subtitle={
-        quickAddType === 'debt' || quickAddType === 'savings_contribution'
+        quickAddType === 'income' ||
+        quickAddType === 'expense' ||
+        quickAddType === 'debt' ||
+        quickAddType === 'savings_contribution'
           ? 'Disimpan secara permanen ke database MySQL'
           : 'Aksi cepat FINCOP'
       }
@@ -277,32 +320,53 @@ export function QuickAddModal() {
             variant="primary"
             disabled={submitting}
             onClick={() => {
+              if (submitting) return;
               if (quickAddType === 'income') {
-                void incomeForm.handleSubmit((data) => {
-                  addIncome({
-                    date: data.date,
-                    title: data.title,
-                    category: data.category as IncomeCategory,
-                    source: data.source,
-                    amount: Number(data.amount),
-                    walletId: data.walletId,
-                    notes: data.notes,
-                  });
-                  setQuickAddType(null);
+                void incomeForm.handleSubmit(async (data) => {
+                  const matchedCat = incomeCategories.find(
+                    (c) => c.name.toLowerCase() === data.category.toLowerCase()
+                  );
+                  setSubmitting(true);
+                  try {
+                    const ok = await addIncome({
+                      date: data.date,
+                      title: data.title,
+                      category: data.category as IncomeCategory,
+                      categoryId: matchedCat?.id,
+                      source: data.source,
+                      amount: Number(data.amount),
+                      walletId: data.walletId,
+                      notes: data.notes,
+                      idempotencyKey,
+                    });
+                    if (ok) setQuickAddType(null);
+                  } finally {
+                    setSubmitting(false);
+                  }
                 })();
               } else if (quickAddType === 'expense') {
-                void expenseForm.handleSubmit((data) => {
-                  addExpense({
-                    date: data.date,
-                    title: data.title,
-                    kind: 'TIDAK_RUTIN',
-                    category: data.category as NonRecurringCategory,
-                    amount: Number(data.amount),
-                    status: 'LUNAS',
-                    walletId: data.walletId,
-                    notes: data.notes,
-                  });
-                  setQuickAddType(null);
+                void expenseForm.handleSubmit(async (data) => {
+                  const matchedCat = nonRecurringCats.find(
+                    (c) => c.name.toLowerCase() === data.category.toLowerCase()
+                  );
+                  setSubmitting(true);
+                  try {
+                    const ok = await addExpense({
+                      date: data.date,
+                      title: data.title,
+                      kind: 'TIDAK_RUTIN',
+                      category: data.category as NonRecurringCategory,
+                      categoryId: matchedCat?.id,
+                      amount: Number(data.amount),
+                      status: 'LUNAS',
+                      walletId: data.walletId,
+                      notes: data.notes,
+                      idempotencyKey,
+                    });
+                    if (ok) setQuickAddType(null);
+                  } finally {
+                    setSubmitting(false);
+                  }
                 })();
               } else if (quickAddType === 'transfer') {
                 void transferForm.handleSubmit((data) => {
@@ -381,15 +445,7 @@ export function QuickAddModal() {
             />
             <Select
               label="Kategori"
-              options={[
-                { value: 'Gaji', label: 'Gaji' },
-                { value: 'Freelance', label: 'Freelance' },
-                { value: 'Pekerjaan sampingan', label: 'Pekerjaan sampingan' },
-                { value: 'Live streaming', label: 'Live streaming' },
-                { value: 'Bonus', label: 'Bonus' },
-                { value: 'Hadiah', label: 'Hadiah' },
-                { value: 'Lainnya', label: 'Lainnya' },
-              ]}
+              options={incomeCategoryOptions.map((c) => ({ value: c.name, label: c.name }))}
               {...incomeForm.register('category')}
             />
           </div>
@@ -431,14 +487,7 @@ export function QuickAddModal() {
             />
             <Select
               label="Kategori"
-              options={[
-                { value: 'Makanan', label: 'Makanan' },
-                { value: 'Transportasi', label: 'Transportasi' },
-                { value: 'Belanja', label: 'Belanja' },
-                { value: 'Hiburan', label: 'Hiburan' },
-                { value: 'Kebutuhan pribadi', label: 'Kebutuhan pribadi' },
-                { value: 'Lainnya', label: 'Lainnya' },
-              ]}
+              options={expenseCategoryOptions.map((c) => ({ value: c.name, label: c.name }))}
               {...expenseForm.register('category')}
             />
           </div>

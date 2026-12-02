@@ -15,19 +15,30 @@ export type IncomeCategory =
   | 'Freelance'
   | 'Pekerjaan sampingan'
   | 'Live streaming'
+  | 'Pendapatan live streaming'
   | 'Bonus'
   | 'Hadiah'
-  | 'Lainnya';
+  | 'Lainnya'
+  | (string & {});
+
+export interface IncomeCategoryOption {
+  id: string;
+  name: string;
+  slug: string;
+}
 
 export interface IncomeRecord {
   id: string;
   date: string; // YYYY-MM-DD
   title: string;
   category: IncomeCategory;
+  categoryId?: string;
   source: string;
   amount: number;
   walletId: string;
   notes?: string;
+  isCancelled?: boolean;
+  cancelledAt?: string;
 }
 
 export type RecurringCategory =
@@ -38,15 +49,18 @@ export type RecurringCategory =
   | 'Hosting'
   | 'VPS'
   | 'Domain'
-  | 'Lainnya';
+  | 'Lainnya'
+  | (string & {});
 
 export type NonRecurringCategory =
+  | 'Makan'
   | 'Makanan'
   | 'Transportasi'
   | 'Belanja'
   | 'Hiburan'
   | 'Kebutuhan pribadi'
-  | 'Lainnya';
+  | 'Lainnya'
+  | (string & {});
 
 export type ExpensePaymentStatus = 'LUNAS' | 'BELUM_DIBAYAR' | 'TERLAMBAT';
 
@@ -55,6 +69,7 @@ export interface ExpenseRecord {
   title: string;
   kind: 'RUTIN' | 'TIDAK_RUTIN';
   category: RecurringCategory | NonRecurringCategory;
+  categoryId?: string;
   amount: number;
   date: string; // YYYY-MM-DD
   dueDate?: string; // YYYY-MM-DD
@@ -63,6 +78,10 @@ export interface ExpenseRecord {
   walletId: string;
   reminderDays?: number[];
   notes?: string;
+  recordSource?: 'EXPENSE' | 'RECURRING_SCHEDULE' | 'RECURRING_PAYMENT';
+  recurringExpenseId?: string;
+  periodKey?: string;
+  linkedSavingsGoalName?: string;
 }
 
 export interface WalletTransfer {
@@ -135,6 +154,10 @@ export interface CashLedgerEntry {
   walletId: string;
   direction: 'INFLOW' | 'OUTFLOW';
   classification:
+    | 'INCOME'
+    | 'EXPENSE'
+    | 'RECURRING_PAYMENT'
+    | 'BALANCE_ADJUSTMENT'
     | 'DEBT_REPAYMENT'
     | 'DEBT_REPAYMENT_REVERSAL'
     | 'RECEIVABLE_REPAYMENT'
@@ -143,7 +166,13 @@ export interface CashLedgerEntry {
     | 'RUNNING_DEBT_PAYMENT_REVERSAL'
     | 'SAVINGS_PURCHASE';
   amount: number;
-  referenceType: 'DEBT_PAYMENT' | 'RUNNING_DEBT_ENTRY' | 'SAVINGS_PURCHASE';
+  referenceType:
+    | 'INCOME'
+    | 'EXPENSE'
+    | 'RECURRING_EXPENSE_PAYMENT'
+    | 'DEBT_PAYMENT'
+    | 'RUNNING_DEBT_ENTRY'
+    | 'SAVINGS_PURCHASE';
   referenceId: string;
   reversalOfId?: string;
   description: string;
@@ -259,6 +288,7 @@ export interface ExpenseCategoryOption {
   id: string;
   name: string;
   slug: string;
+  isRecurringType?: boolean;
 }
 
 export interface SavingsGoal {

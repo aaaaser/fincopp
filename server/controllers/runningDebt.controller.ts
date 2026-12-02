@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
-import { requirePrisma } from '../config/database';
+import { withPrismaOrMock } from '../config/database';
+import { inMemoryDb } from '../mock/inMemoryDb';
 import {
   addRunningDebtChargeTx,
   addRunningDebtPaymentTx,
@@ -31,11 +32,18 @@ export async function listRunningDebtsController(
 ): Promise<void> {
   try {
     const query = listRunningDebtsQuerySchema.parse(req.query);
-    const prisma = requirePrisma();
-    const data = await listRunningDebtsData(prisma, {
-      includeArchived: query.includeArchived,
-      month: query.month,
-    });
+    const data = await withPrismaOrMock(
+      (prisma) =>
+        listRunningDebtsData(prisma, {
+          includeArchived: query.includeArchived,
+          month: query.month,
+        }),
+      () =>
+        inMemoryDb.listRunningDebts({
+          includeArchived: query.includeArchived,
+          month: query.month,
+        })
+    );
     res.status(200).json({
       success: true,
       data,
@@ -52,21 +60,25 @@ export async function getRunningDebtsSummaryController(
 ): Promise<void> {
   try {
     const query = listRunningDebtsQuerySchema.parse(req.query);
-    const prisma = requirePrisma();
-    const accounts = await prisma.runningDebtAccount.findMany({
-      where: { isDeleted: false },
-      include: {
-        entries: {
-          select: {
-            entryType: true,
-            status: true,
-            transactionDate: true,
-            amount: true,
+    const summary = await withPrismaOrMock(
+      async (prisma) => {
+        const accounts = await prisma.runningDebtAccount.findMany({
+          where: { isDeleted: false },
+          include: {
+            entries: {
+              select: {
+                entryType: true,
+                status: true,
+                transactionDate: true,
+                amount: true,
+              },
+            },
           },
-        },
+        });
+        return computeRunningDebtDashboardSummary(accounts, query.month);
       },
-    });
-    const summary = computeRunningDebtDashboardSummary(accounts, query.month);
+      () => inMemoryDb.getRunningDebtsSummary(query.month)
+    );
     res.status(200).json({
       success: true,
       data: { summary },
@@ -84,11 +96,14 @@ export async function getRunningDebtDetailController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const query = runningDebtDetailQuerySchema.parse(req.query);
-    const prisma = requirePrisma();
-    const data = await getRunningDebtDetailData(prisma, id, {
-      startDate: query.startDate ? new Date(query.startDate) : undefined,
-      endDate: query.endDate ? new Date(query.endDate) : undefined,
-    });
+    const data = await withPrismaOrMock(
+      (prisma) =>
+        getRunningDebtDetailData(prisma, id, {
+          startDate: query.startDate ? new Date(query.startDate) : undefined,
+          endDate: query.endDate ? new Date(query.endDate) : undefined,
+        }),
+      () => inMemoryDb.getRunningDebtDetail(id)
+    );
     res.status(200).json({
       success: true,
       data,
@@ -105,18 +120,19 @@ export async function createRunningDebtAccountController(
 ): Promise<void> {
   try {
     const body = createRunningDebtAccountSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const account = await prisma.$transaction((tx) =>
-      createRunningDebtAccountTx(tx, {
-        storeName: body.storeName,
-        ownerName: body.ownerName,
-        phoneNumber: body.phoneNumber,
-        address: body.address,
-        initialBalance: body.initialBalance,
-        startDate: new Date(body.startDate),
-        dueDate: body.dueDate ? new Date(body.dueDate) : null,
-        notes: body.notes,
-      })
+    const input = {
+      storeName: body.storeName,
+      ownerName: body.ownerName,
+      phoneNumber: body.phoneNumber,
+      address: body.address,
+      initialBalance: body.initialBalance,
+      startDate: new Date(body.startDate),
+      dueDate: body.dueDate ? new Date(body.dueDate) : null,
+      notes: body.notes,
+    };
+    const account = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => createRunningDebtAccountTx(tx, input)),
+      () => inMemoryDb.createRunningDebtAccount(input)
     );
     res.status(201).json({
       success: true,
@@ -135,24 +151,26 @@ export async function updateRunningDebtAccountController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = updateRunningDebtAccountSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const account = await prisma.$transaction((tx) =>
-      updateRunningDebtAccountTx(tx, {
-        accountId: id,
-        storeName: body.storeName,
-        ownerName: body.ownerName,
-        phoneNumber: body.phoneNumber,
-        address: body.address,
-        initialBalance: body.initialBalance,
-        startDate: body.startDate ? new Date(body.startDate) : undefined,
-        dueDate:
-          body.dueDate === undefined
-            ? undefined
-            : body.dueDate === null
-              ? null
-              : new Date(body.dueDate),
-        notes: body.notes,
-      })
+    const mapped = {
+      accountId: id,
+      storeName: body.storeName,
+      ownerName: body.ownerName,
+      phoneNumber: body.phoneNumber,
+      address: body.address,
+      initialBalance: body.initialBalance,
+      startDate: body.startDate ? new Date(body.startDate) : undefined,
+      dueDate:
+        body.dueDate === undefined
+          ? undefined
+          : body.dueDate === null
+            ? null
+            : new Date(body.dueDate),
+      notes: body.notes,
+    };
+
+    const account = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => updateRunningDebtAccountTx(tx, mapped)),
+      () => inMemoryDb.updateRunningDebtAccount(mapped)
     );
     res.status(200).json({
       success: true,
@@ -171,16 +189,17 @@ export async function addRunningDebtChargeController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = addRunningDebtChargeSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const result = await prisma.$transaction((tx) =>
-      addRunningDebtChargeTx(tx, {
-        accountId: id,
-        transactionDate: new Date(body.transactionDate),
-        description: body.description,
-        amount: body.amount,
-        notes: body.notes,
-        idempotencyKey: body.idempotencyKey,
-      })
+    const input = {
+      accountId: id,
+      transactionDate: new Date(body.transactionDate),
+      description: body.description,
+      amount: body.amount,
+      notes: body.notes,
+      idempotencyKey: body.idempotencyKey,
+    };
+    const result = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => addRunningDebtChargeTx(tx, input)),
+      () => inMemoryDb.addRunningDebtCharge(input)
     );
     res.status(201).json({
       success: true,
@@ -199,16 +218,17 @@ export async function addRunningDebtPaymentController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = addRunningDebtPaymentSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const result = await prisma.$transaction((tx) =>
-      addRunningDebtPaymentTx(tx, {
-        accountId: id,
-        transactionDate: new Date(body.transactionDate),
-        amount: body.amount,
-        walletId: body.walletId,
-        notes: body.notes,
-        idempotencyKey: body.idempotencyKey,
-      })
+    const input = {
+      accountId: id,
+      transactionDate: new Date(body.transactionDate),
+      amount: body.amount,
+      walletId: body.walletId,
+      notes: body.notes,
+      idempotencyKey: body.idempotencyKey,
+    };
+    const result = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => addRunningDebtPaymentTx(tx, input)),
+      () => inMemoryDb.addRunningDebtPayment(input)
     );
     res.status(201).json({
       success: true,
@@ -227,12 +247,15 @@ export async function reverseRunningDebtEntryController(
   try {
     const { entryId } = runningDebtEntryIdParamSchema.parse(req.params);
     const { reason } = runningDebtReasonBodySchema.parse(req.body);
-    const prisma = requirePrisma();
-    const result = await prisma.$transaction((tx) =>
-      reverseRunningDebtEntryTx(tx, {
-        entryId,
-        reason,
-      })
+    const result = await withPrismaOrMock(
+      (prisma) =>
+        prisma.$transaction((tx) =>
+          reverseRunningDebtEntryTx(tx, {
+            entryId,
+            reason,
+          })
+        ),
+      () => inMemoryDb.reverseRunningDebtEntry({ entryId, reason })
     );
     res.status(200).json({
       success: true,
@@ -257,9 +280,12 @@ export async function deleteOrArchiveRunningDebtAccountController(
           ? req.query.reason
           : '';
     const { reason } = runningDebtReasonBodySchema.parse({ reason: rawReason });
-    const prisma = requirePrisma();
-    const result = await prisma.$transaction((tx) =>
-      archiveOrDeleteRunningDebtAccountTx(tx, { accountId: id, reason })
+    const result = await withPrismaOrMock(
+      (prisma) =>
+        prisma.$transaction((tx) =>
+          archiveOrDeleteRunningDebtAccountTx(tx, { accountId: id, reason })
+        ),
+      () => inMemoryDb.deleteOrArchiveRunningDebtAccount({ accountId: id, reason })
     );
     res.status(200).json({
       success: true,
@@ -284,9 +310,9 @@ export async function restoreRunningDebtAccountController(
 ): Promise<void> {
   try {
     const { id } = idParamSchema.parse(req.params);
-    const prisma = requirePrisma();
-    const account = await prisma.$transaction((tx) =>
-      restoreRunningDebtAccountTx(tx, { accountId: id })
+    const account = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => restoreRunningDebtAccountTx(tx, { accountId: id })),
+      () => inMemoryDb.restoreRunningDebtAccount(id)
     );
     res.status(200).json({
       success: true,

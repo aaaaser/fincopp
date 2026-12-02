@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler';
 import { env, parseMysqlConnectionInfo } from './env';
 
@@ -6,18 +6,63 @@ const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
 };
 
+let dbOfflineUntil = 0;
+
+export function isDatabaseConnectionError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientInitializationError) {
+    return true;
+  }
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return error.code === 'P1001' || error.code === 'P1002' || error.code === 'P1003';
+  }
+  if (error instanceof Error) {
+    return (
+      error.message.includes("Can't reach database server") ||
+      error.message.includes('ECONNREFUSED') ||
+      error.message.includes('ETIMEDOUT')
+    );
+  }
+  return false;
+}
+
 export function getPrismaClient(): PrismaClient | null {
   if (!env.DATABASE_URL) {
     return null;
   }
 
   if (!globalForPrisma.prisma) {
-    globalForPrisma.prisma = new PrismaClient({
-      log: env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
-    });
+    try {
+      globalForPrisma.prisma = new PrismaClient({
+        log: env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
+      });
+    } catch (error) {
+      console.warn('[AI Studio] Prisma initialization failed — using in-memory mock:', error);
+      return null;
+    }
   }
 
   return globalForPrisma.prisma;
+}
+
+export async function withPrismaOrMock<TPrisma, TMock = TPrisma>(
+  prismaFn: (prisma: PrismaClient) => Promise<TPrisma>,
+  mockFn: () => TMock | Promise<TMock>
+): Promise<TPrisma | TMock> {
+  const prisma = getPrismaClient();
+  if (!prisma || Date.now() < dbOfflineUntil) {
+    return await mockFn();
+  }
+
+  try {
+    return await prismaFn(prisma);
+  } catch (error) {
+    if (isDatabaseConnectionError(error)) {
+      dbOfflineUntil = Date.now() + 30_000;
+      console.warn('[AI Studio] MySQL unreachable — falling back to in-memory mock');
+      return await mockFn();
+    }
+    throw error;
+  }
 }
 
 export function requirePrisma(): PrismaClient {

@@ -7,6 +7,9 @@ import type {
   DebtRecord,
   DebtStatus,
   ExpenseCategoryOption,
+  ExpenseRecord,
+  IncomeCategoryOption,
+  IncomeRecord,
   RunningDebtAccount,
   RunningDebtAuditAction,
   RunningDebtAuditLog,
@@ -1156,5 +1159,504 @@ export async function restoreRunningDebtAccountApi(accountId: string): Promise<v
   await apiRequest(`/api/running-debts/${accountId}/restore`, {
     method: 'POST',
     body: JSON.stringify({}),
+  });
+}
+
+// ============================================================================
+// INCOMES API (PEMASUKAN — MySQL)
+// ============================================================================
+
+interface DbIncomeCategoryDto {
+  id: number;
+  name: string;
+  slug: string;
+}
+
+interface DbIncomeDto {
+  id: number;
+  transactionDate: string;
+  title: string;
+  categoryId: number;
+  walletId: number;
+  amount: string | number;
+  source: string;
+  notes: string | null;
+  isCancelled: boolean;
+  cancelledAt: string | null;
+  category: DbIncomeCategoryDto;
+}
+
+export async function fetchIncomesData(): Promise<{
+  incomes: IncomeRecord[];
+  incomeCategories: IncomeCategoryOption[];
+  cashLedger: CashLedgerEntry[];
+}> {
+  const res = await apiRequest<{
+    incomes: DbIncomeDto[];
+    incomeCategories: DbIncomeCategoryDto[];
+    cashTransactions: DbCashTransactionDto[];
+  }>('/api/incomes');
+
+  const incomes: IncomeRecord[] = res.incomes.map((item) => ({
+    id: String(item.id),
+    date: toDateOnly(item.transactionDate),
+    title: item.title,
+    category: item.category?.name ?? 'Lainnya',
+    categoryId: String(item.categoryId),
+    source: item.source,
+    amount: Number(item.amount),
+    walletId: String(item.walletId),
+    notes: item.notes ?? undefined,
+    isCancelled: item.isCancelled,
+    cancelledAt: item.cancelledAt ?? undefined,
+  }));
+
+  const incomeCategories: IncomeCategoryOption[] = res.incomeCategories.map((c) => ({
+    id: String(c.id),
+    name: c.name,
+    slug: c.slug,
+  }));
+
+  const cashLedger: CashLedgerEntry[] = res.cashTransactions.map((tx) => ({
+    id: String(tx.id),
+    date: toDateOnly(tx.transactionDate),
+    walletId: String(tx.walletId),
+    direction: tx.direction,
+    classification: (tx.classification as CashLedgerEntry['classification']) ?? 'INCOME',
+    amount: Number(tx.amount),
+    referenceType: 'INCOME',
+    referenceId: String(tx.referenceId),
+    reversalOfId: tx.reversalOfId ? String(tx.reversalOfId) : undefined,
+    description: tx.description,
+    createdAt: tx.createdAt,
+  }));
+
+  return { incomes, incomeCategories, cashLedger };
+}
+
+export async function createIncomeApi(payload: {
+  transactionDate: string;
+  title: string;
+  categoryId?: string;
+  categoryName?: string;
+  walletId: string;
+  amount: number;
+  source: string;
+  notes?: string;
+  idempotencyKey?: string;
+}): Promise<string> {
+  const res = await apiRequest<{ income: { id: number } }>('/api/incomes', {
+    method: 'POST',
+    headers: payload.idempotencyKey
+      ? { 'Idempotency-Key': payload.idempotencyKey }
+      : undefined,
+    body: JSON.stringify({
+      transactionDate: payload.transactionDate,
+      title: payload.title,
+      ...(payload.categoryId ? { categoryId: Number(payload.categoryId) } : {}),
+      ...(payload.categoryName ? { categoryName: payload.categoryName } : {}),
+      walletId: Number(payload.walletId),
+      amount: payload.amount,
+      source: payload.source,
+      notes: payload.notes || null,
+      idempotencyKey: payload.idempotencyKey || null,
+    }),
+  });
+  return String(res.income.id);
+}
+
+export async function updateIncomeApi(
+  incomeId: string,
+  payload: {
+    transactionDate?: string;
+    title?: string;
+    categoryId?: string;
+    categoryName?: string;
+    walletId?: string;
+    amount?: number;
+    source?: string;
+    notes?: string;
+  }
+): Promise<void> {
+  await apiRequest(`/api/incomes/${incomeId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      ...(payload.transactionDate !== undefined
+        ? { transactionDate: payload.transactionDate }
+        : {}),
+      ...(payload.title !== undefined ? { title: payload.title } : {}),
+      ...(payload.categoryId ? { categoryId: Number(payload.categoryId) } : {}),
+      ...(payload.categoryName ? { categoryName: payload.categoryName } : {}),
+      ...(payload.walletId !== undefined ? { walletId: Number(payload.walletId) } : {}),
+      ...(payload.amount !== undefined ? { amount: payload.amount } : {}),
+      ...(payload.source !== undefined ? { source: payload.source } : {}),
+      ...(payload.notes !== undefined ? { notes: payload.notes || null } : {}),
+    }),
+  });
+}
+
+export async function deleteIncomeApi(
+  incomeId: string,
+  reason?: string
+): Promise<{
+  mode: 'PERMANENT_DELETE' | 'CANCELLED_WITH_REVERSAL';
+  deletedId: number;
+  message: string;
+}> {
+  return apiRequest(`/api/incomes/${incomeId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ reason: reason || null }),
+  });
+}
+
+// ============================================================================
+// EXPENSES & RECURRING EXPENSES API (PENGELUARAN — MySQL)
+// ============================================================================
+
+interface DbExpenseCategoryFullDto {
+  id: number;
+  name: string;
+  slug: string;
+  isRecurringType?: boolean;
+}
+
+interface DbExpenseDto {
+  id: number;
+  transactionDate: string;
+  title: string;
+  categoryId: number;
+  walletId: number;
+  amount: string | number;
+  notes: string | null;
+  isRecurring: boolean;
+  isCancelled: boolean;
+  category: DbExpenseCategoryFullDto;
+  purchasedGoals?: Array<{ id: number; name: string }>;
+}
+
+interface DbRecurringPaymentDto {
+  id: number;
+  recurringExpenseId: number;
+  walletId: number;
+  periodKey: string;
+  dueDate: string;
+  paidAt: string;
+  amount: string | number;
+  notes: string | null;
+}
+
+interface DbRecurringExpenseDto {
+  id: number;
+  title: string;
+  categoryId: number;
+  defaultWalletId: number;
+  amount: string | number;
+  startDate: string;
+  nextDueDate: string;
+  period: 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+  status: 'PENDING' | 'PAID' | 'OVERDUE';
+  isActive: boolean;
+  notes: string | null;
+  category: DbExpenseCategoryFullDto;
+  payments: DbRecurringPaymentDto[];
+}
+
+const DB_TO_UI_RECURRING_PERIOD: Record<'WEEKLY' | 'MONTHLY' | 'YEARLY', 'MINGGUAN' | 'BULANAN' | 'TAHUNAN'> = {
+  WEEKLY: 'MINGGUAN',
+  MONTHLY: 'BULANAN',
+  YEARLY: 'TAHUNAN',
+};
+
+const UI_TO_DB_RECURRING_PERIOD: Record<'MINGGUAN' | 'BULANAN' | 'TAHUNAN', 'WEEKLY' | 'MONTHLY' | 'YEARLY'> = {
+  MINGGUAN: 'WEEKLY',
+  BULANAN: 'MONTHLY',
+  TAHUNAN: 'YEARLY',
+};
+
+export async function fetchExpensesData(): Promise<{
+  expenses: ExpenseRecord[];
+  expenseCategories: ExpenseCategoryOption[];
+  cashLedger: CashLedgerEntry[];
+}> {
+  const res = await apiRequest<{
+    expenses: DbExpenseDto[];
+    recurringExpenses: DbRecurringExpenseDto[];
+    expenseCategories: DbExpenseCategoryFullDto[];
+    cashTransactions: DbCashTransactionDto[];
+  }>('/api/expenses');
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const mappedExpenses: ExpenseRecord[] = [];
+
+  for (const e of res.expenses) {
+    mappedExpenses.push({
+      id: String(e.id),
+      title: e.title,
+      kind: 'TIDAK_RUTIN',
+      category: e.category?.name ?? 'Lainnya',
+      categoryId: String(e.categoryId),
+      amount: Number(e.amount),
+      date: toDateOnly(e.transactionDate),
+      status: 'LUNAS',
+      walletId: String(e.walletId),
+      notes: e.notes ?? undefined,
+      recordSource: 'EXPENSE',
+      linkedSavingsGoalName: e.purchasedGoals?.[0]?.name,
+    });
+  }
+
+  for (const r of res.recurringExpenses) {
+    const dueStr = toDateOnly(r.nextDueDate);
+    const uiPeriod = DB_TO_UI_RECURRING_PERIOD[r.period] ?? 'BULANAN';
+    const isOverdue = r.status === 'OVERDUE' || dueStr < todayStr;
+
+    mappedExpenses.push({
+      id: `rec-${r.id}`,
+      title: r.title,
+      kind: 'RUTIN',
+      category: r.category?.name ?? 'Lainnya',
+      categoryId: String(r.categoryId),
+      amount: Number(r.amount),
+      date: toDateOnly(r.startDate),
+      dueDate: dueStr,
+      period: uiPeriod,
+      status: isOverdue ? 'TERLAMBAT' : 'BELUM_DIBAYAR',
+      walletId: String(r.defaultWalletId),
+      reminderDays: [7, 3, 1],
+      notes: r.notes ?? undefined,
+      recordSource: 'RECURRING_SCHEDULE',
+      recurringExpenseId: String(r.id),
+    });
+
+    for (const p of r.payments ?? []) {
+      mappedExpenses.push({
+        id: `recpay-${p.id}`,
+        title: r.title,
+        kind: 'RUTIN',
+        category: r.category?.name ?? 'Lainnya',
+        categoryId: String(r.categoryId),
+        amount: Number(p.amount),
+        date: toDateOnly(p.paidAt),
+        dueDate: toDateOnly(p.dueDate),
+        period: uiPeriod,
+        status: 'LUNAS',
+        walletId: String(p.walletId),
+        notes: p.notes ?? r.notes ?? undefined,
+        recordSource: 'RECURRING_PAYMENT',
+        recurringExpenseId: String(r.id),
+        periodKey: p.periodKey,
+      });
+    }
+  }
+
+  const expenseCategories: ExpenseCategoryOption[] = res.expenseCategories.map((c) => ({
+    id: String(c.id),
+    name: c.name,
+    slug: c.slug,
+    isRecurringType: Boolean(c.isRecurringType),
+  }));
+
+  const cashLedger: CashLedgerEntry[] = res.cashTransactions.map((tx) => ({
+    id: String(tx.id),
+    date: toDateOnly(tx.transactionDate),
+    walletId: String(tx.walletId),
+    direction: tx.direction,
+    classification: (tx.classification as CashLedgerEntry['classification']) ?? 'EXPENSE',
+    amount: Number(tx.amount),
+    referenceType:
+      tx.referenceType === 'RECURRING_EXPENSE_PAYMENT'
+        ? 'RECURRING_EXPENSE_PAYMENT'
+        : 'EXPENSE',
+    referenceId: String(tx.referenceId),
+    reversalOfId: tx.reversalOfId ? String(tx.reversalOfId) : undefined,
+    description: tx.description,
+    createdAt: tx.createdAt,
+  }));
+
+  return { expenses: mappedExpenses, expenseCategories, cashLedger };
+}
+
+export async function createExpenseApi(payload: {
+  transactionDate: string;
+  title: string;
+  categoryId?: string;
+  categoryName?: string;
+  walletId: string;
+  amount: number;
+  notes?: string;
+  idempotencyKey?: string;
+}): Promise<string> {
+  const res = await apiRequest<{ expense: { id: number } }>('/api/expenses', {
+    method: 'POST',
+    headers: payload.idempotencyKey
+      ? { 'Idempotency-Key': payload.idempotencyKey }
+      : undefined,
+    body: JSON.stringify({
+      transactionDate: payload.transactionDate,
+      title: payload.title,
+      ...(payload.categoryId ? { categoryId: Number(payload.categoryId) } : {}),
+      ...(payload.categoryName ? { categoryName: payload.categoryName } : {}),
+      walletId: Number(payload.walletId),
+      amount: payload.amount,
+      notes: payload.notes || null,
+      idempotencyKey: payload.idempotencyKey || null,
+    }),
+  });
+  return String(res.expense.id);
+}
+
+export async function updateExpenseApi(
+  expenseId: string,
+  payload: {
+    transactionDate?: string;
+    title?: string;
+    categoryId?: string;
+    categoryName?: string;
+    walletId?: string;
+    amount?: number;
+    notes?: string;
+  }
+): Promise<void> {
+  await apiRequest(`/api/expenses/${expenseId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      ...(payload.transactionDate !== undefined
+        ? { transactionDate: payload.transactionDate }
+        : {}),
+      ...(payload.title !== undefined ? { title: payload.title } : {}),
+      ...(payload.categoryId ? { categoryId: Number(payload.categoryId) } : {}),
+      ...(payload.categoryName ? { categoryName: payload.categoryName } : {}),
+      ...(payload.walletId !== undefined ? { walletId: Number(payload.walletId) } : {}),
+      ...(payload.amount !== undefined ? { amount: payload.amount } : {}),
+      ...(payload.notes !== undefined ? { notes: payload.notes || null } : {}),
+    }),
+  });
+}
+
+export async function deleteExpenseApi(
+  expenseId: string,
+  reason?: string
+): Promise<{
+  mode: 'PERMANENT_DELETE' | 'CANCELLED_WITH_REVERSAL';
+  deletedId: number;
+  message: string;
+}> {
+  return apiRequest(`/api/expenses/${expenseId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ reason: reason || null }),
+  });
+}
+
+export async function createRecurringExpenseApi(payload: {
+  title: string;
+  categoryId?: string;
+  categoryName?: string;
+  defaultWalletId: string;
+  amount: number;
+  startDate: string;
+  nextDueDate: string;
+  period: 'MINGGUAN' | 'BULANAN' | 'TAHUNAN';
+  notes?: string;
+  idempotencyKey?: string;
+}): Promise<string> {
+  const res = await apiRequest<{ recurringExpense: { id: number } }>('/api/expenses/recurring', {
+    method: 'POST',
+    headers: payload.idempotencyKey
+      ? { 'Idempotency-Key': payload.idempotencyKey }
+      : undefined,
+    body: JSON.stringify({
+      title: payload.title,
+      ...(payload.categoryId ? { categoryId: Number(payload.categoryId) } : {}),
+      ...(payload.categoryName ? { categoryName: payload.categoryName } : {}),
+      defaultWalletId: Number(payload.defaultWalletId),
+      amount: payload.amount,
+      startDate: payload.startDate,
+      nextDueDate: payload.nextDueDate,
+      period: UI_TO_DB_RECURRING_PERIOD[payload.period] ?? 'MONTHLY',
+      notes: payload.notes || null,
+      idempotencyKey: payload.idempotencyKey || null,
+    }),
+  });
+  return String(res.recurringExpense.id);
+}
+
+export async function updateRecurringExpenseApi(
+  recurringId: string,
+  payload: {
+    title?: string;
+    categoryId?: string;
+    categoryName?: string;
+    defaultWalletId?: string;
+    amount?: number;
+    startDate?: string;
+    nextDueDate?: string;
+    period?: 'MINGGUAN' | 'BULANAN' | 'TAHUNAN';
+    notes?: string;
+  }
+): Promise<void> {
+  await apiRequest(`/api/expenses/recurring/${recurringId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      ...(payload.title !== undefined ? { title: payload.title } : {}),
+      ...(payload.categoryId ? { categoryId: Number(payload.categoryId) } : {}),
+      ...(payload.categoryName ? { categoryName: payload.categoryName } : {}),
+      ...(payload.defaultWalletId !== undefined
+        ? { defaultWalletId: Number(payload.defaultWalletId) }
+        : {}),
+      ...(payload.amount !== undefined ? { amount: payload.amount } : {}),
+      ...(payload.startDate !== undefined ? { startDate: payload.startDate } : {}),
+      ...(payload.nextDueDate !== undefined ? { nextDueDate: payload.nextDueDate } : {}),
+      ...(payload.period !== undefined
+        ? { period: UI_TO_DB_RECURRING_PERIOD[payload.period] }
+        : {}),
+      ...(payload.notes !== undefined ? { notes: payload.notes || null } : {}),
+    }),
+  });
+}
+
+export async function deleteRecurringExpenseApi(recurringId: string): Promise<{
+  mode: 'PERMANENT_DELETE' | 'ARCHIVED';
+  deletedId: number;
+  message: string;
+}> {
+  return apiRequest(`/api/expenses/recurring/${recurringId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function payRecurringExpenseApi(
+  recurringId: string,
+  payload: {
+    walletId: string;
+    paidAt?: string;
+    notes?: string;
+    idempotencyKey?: string;
+  }
+): Promise<void> {
+  await apiRequest(`/api/expenses/recurring/${recurringId}/pay`, {
+    method: 'POST',
+    headers: payload.idempotencyKey
+      ? { 'Idempotency-Key': payload.idempotencyKey }
+      : undefined,
+    body: JSON.stringify({
+      walletId: Number(payload.walletId),
+      ...(payload.paidAt ? { paidAt: payload.paidAt } : {}),
+      ...(payload.notes ? { notes: payload.notes } : {}),
+      idempotencyKey: payload.idempotencyKey || null,
+    }),
+  });
+}
+
+export async function deleteRecurringPaymentApi(
+  paymentId: string,
+  reason?: string
+): Promise<{
+  mode: 'CANCELLED_WITH_REVERSAL';
+  deletedId: number;
+  message: string;
+}> {
+  return apiRequest(`/api/expenses/recurring/payments/${paymentId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ reason: reason || null }),
   });
 }

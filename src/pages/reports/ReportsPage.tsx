@@ -9,7 +9,12 @@ import { Button } from '../../components/ui/Button';
 import { useFincopStore } from '../../hooks/useFincopStore';
 import { SAVINGS_STATUS_META } from '../savings/SavingsStatusHelpers';
 import { formatRupiah } from '../../utils/currency';
-import { formatTanggalSingkat, isDateInRange, type ReportPeriodPreset } from '../../utils/date';
+import {
+  formatTanggalSingkat,
+  getTodayIsoDate,
+  isDateInRange,
+  type ReportPeriodPreset,
+} from '../../utils/date';
 
 const PRESETS: Array<{ value: ReportPeriodPreset; label: string }> = [
   { value: 'TODAY', label: 'Hari Ini' },
@@ -39,9 +44,10 @@ export function ReportsPage() {
     notify,
   } = useFincopStore();
 
+  const todayStr = getTodayIsoDate();
   const [preset, setPreset] = useState<ReportPeriodPreset>('MONTH');
-  const [startDate, setStartDate] = useState('2026-11-01');
-  const [endDate, setEndDate] = useState('2026-11-30');
+  const [startDate, setStartDate] = useState(`${todayStr.slice(0, 7)}-01`);
+  const [endDate, setEndDate] = useState(todayStr);
 
   const filteredIncomes = useMemo(
     () => incomes.filter((i) => isDateInRange(i.date, preset, startDate, endDate)),
@@ -222,7 +228,7 @@ export function ReportsPage() {
           />
         ) : (
           <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
-            Referensi simulasi: 18 Nov 2026
+            Referensi tanggal: {formatTanggalSingkat(todayStr)}
           </p>
         )}
       </div>

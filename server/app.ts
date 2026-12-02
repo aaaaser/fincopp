@@ -1,7 +1,9 @@
 import cors from 'cors';
 import express from 'express';
 import debtRoutes from './routes/debt.routes';
+import expenseRoutes from './routes/expense.routes';
 import healthRoutes from './routes/health.routes';
+import incomeRoutes from './routes/income.routes';
 import ledgerRoutes from './routes/ledger.routes';
 import runningDebtRoutes from './routes/runningDebt.routes';
 import savingsRoutes from './routes/savings.routes';
@@ -13,6 +15,8 @@ export function createApiRouter(): express.Router {
   apiRouter.use(healthRoutes);
   apiRouter.use(ledgerRoutes);
   apiRouter.use(walletRoutes);
+  apiRouter.use(incomeRoutes);
+  apiRouter.use(expenseRoutes);
   apiRouter.use(savingsRoutes);
   apiRouter.use(debtRoutes);
   apiRouter.use(runningDebtRoutes);

@@ -1,6 +1,7 @@
 import { DebtType } from '@prisma/client';
 import type { NextFunction, Request, Response } from 'express';
-import { requirePrisma } from '../config/database';
+import { withPrismaOrMock } from '../config/database';
+import { inMemoryDb } from '../mock/inMemoryDb';
 import {
   addDebtPaymentTx,
   archiveOrDeleteDebtTx,
@@ -26,13 +27,20 @@ export function makeListDebtsController(forcedType?: DebtType) {
   ): Promise<void> {
     try {
       const query = listDebtsQuerySchema.parse(req.query);
-      const prisma = requirePrisma();
       const effectiveType =
         forcedType ?? (query.type === 'ALL' ? undefined : query.type);
-      const data = await listDebtsData(prisma, {
-        type: effectiveType,
-        includeArchived: query.includeArchived,
-      });
+      const data = await withPrismaOrMock(
+        (prisma) =>
+          listDebtsData(prisma, {
+            type: effectiveType,
+            includeArchived: query.includeArchived,
+          }),
+        () =>
+          inMemoryDb.listDebts({
+            type: effectiveType,
+            includeArchived: query.includeArchived,
+          })
+      );
       res.status(200).json({
         success: true,
         data,
@@ -51,19 +59,20 @@ export function makeCreateDebtController(forcedType?: DebtType) {
   ): Promise<void> {
     try {
       const body = createDebtSchema.parse(req.body);
-      const prisma = requirePrisma();
       const effectiveType = forcedType ?? body.type ?? DebtType.DEBT;
-      const debt = await prisma.$transaction((tx) =>
-        createDebtTx(tx, {
-          type: effectiveType,
-          partyName: body.partyName,
-          initialAmount: body.initialAmount,
-          loanDate: new Date(body.loanDate),
-          dueDate: new Date(body.dueDate),
-          walletId: body.walletId,
-          affectsCashNow: body.affectsCashNow,
-          notes: body.notes,
-        })
+      const input = {
+        type: effectiveType,
+        partyName: body.partyName,
+        initialAmount: body.initialAmount,
+        loanDate: new Date(body.loanDate),
+        dueDate: new Date(body.dueDate),
+        walletId: body.walletId,
+        affectsCashNow: body.affectsCashNow,
+        notes: body.notes,
+      };
+      const debt = await withPrismaOrMock(
+        (prisma) => prisma.$transaction((tx) => createDebtTx(tx, input)),
+        () => inMemoryDb.createDebt(input)
       );
       res.status(201).json({
         success: true,
@@ -90,10 +99,13 @@ export function makeDeleteDebtController(expectedType?: DebtType) {
             ? req.query.reason
             : '';
       const { reason } = debtReasonBodySchema.parse({ reason: rawReason });
-      const prisma = requirePrisma();
 
-      const result = await prisma.$transaction((tx) =>
-        archiveOrDeleteDebtTx(tx, { debtId: id, reason, expectedType })
+      const result = await withPrismaOrMock(
+        (prisma) =>
+          prisma.$transaction((tx) =>
+            archiveOrDeleteDebtTx(tx, { debtId: id, reason, expectedType })
+          ),
+        () => inMemoryDb.deleteOrArchiveDebt({ debtId: id, reason, expectedType })
       );
 
       res.status(200).json({
@@ -121,9 +133,9 @@ export function makeRestoreDebtController(expectedType?: DebtType) {
   ): Promise<void> {
     try {
       const { id } = idParamSchema.parse(req.params);
-      const prisma = requirePrisma();
-      const restored = await prisma.$transaction((tx) =>
-        restoreDebtTx(tx, { debtId: id, expectedType })
+      const restored = await withPrismaOrMock(
+        (prisma) => prisma.$transaction((tx) => restoreDebtTx(tx, { debtId: id, expectedType })),
+        () => inMemoryDb.restoreDebt({ debtId: id, expectedType })
       );
       res.status(200).json({
         success: true,
@@ -144,16 +156,17 @@ export function makeAddDebtPaymentController(expectedType?: DebtType) {
     try {
       const { id } = idParamSchema.parse(req.params);
       const body = addDebtPaymentSchema.parse(req.body);
-      const prisma = requirePrisma();
-      const result = await prisma.$transaction((tx) =>
-        addDebtPaymentTx(tx, {
-          debtId: id,
-          paymentDate: new Date(body.date),
-          amount: body.amount,
-          walletId: body.walletId,
-          notes: body.notes,
-          expectedType,
-        })
+      const input = {
+        debtId: id,
+        paymentDate: new Date(body.date),
+        amount: body.amount,
+        walletId: body.walletId,
+        notes: body.notes,
+        expectedType,
+      };
+      const result = await withPrismaOrMock(
+        (prisma) => prisma.$transaction((tx) => addDebtPaymentTx(tx, input)),
+        () => inMemoryDb.addDebtPayment(input)
       );
       res.status(201).json({
         success: true,
@@ -174,13 +187,16 @@ export function makeReverseDebtPaymentController(expectedType?: DebtType) {
     try {
       const { paymentId } = paymentIdParamSchema.parse(req.params);
       const { reason } = debtReasonBodySchema.parse(req.body);
-      const prisma = requirePrisma();
-      const result = await prisma.$transaction((tx) =>
-        reverseDebtPaymentTx(tx, {
-          paymentId,
-          reason,
-          expectedType,
-        })
+      const result = await withPrismaOrMock(
+        (prisma) =>
+          prisma.$transaction((tx) =>
+            reverseDebtPaymentTx(tx, {
+              paymentId,
+              reason,
+              expectedType,
+            })
+          ),
+        () => inMemoryDb.reverseDebtPayment({ paymentId, reason, expectedType })
       );
       res.status(200).json({
         success: true,

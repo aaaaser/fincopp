@@ -10,8 +10,6 @@ import {
 import {
   INITIAL_BACKUP_LOGS,
   INITIAL_DONATIONS,
-  INITIAL_EXPENSES,
-  INITIAL_INCOMES,
   INITIAL_MATCH_HISTORY,
   INITIAL_NOTIFICATIONS,
   INITIAL_QUEUE,
@@ -25,23 +23,36 @@ import {
   addSavingsContributionApi,
   cancelSavingsContributionApi,
   createDebtApi,
+  createExpenseApi,
+  createIncomeApi,
+  createRecurringExpenseApi,
   createRunningDebtAccountApi,
   createSavingsGoalApi,
   createWalletApi,
+  deleteExpenseApi,
+  deleteIncomeApi,
   deleteOrArchiveDebtApi,
   deleteOrArchiveRunningDebtAccountApi,
   deleteOrArchiveSavingsGoalApi,
+  deleteRecurringExpenseApi,
+  deleteRecurringPaymentApi,
   editSavingsContributionApi,
   fetchDebtsData,
+  fetchExpensesData,
+  fetchIncomesData,
   fetchRunningDebtsData,
   fetchSavingsGoalsData,
   fetchWalletsAndCategories,
+  payRecurringExpenseApi,
   purchaseSavingsGoalApi,
   restoreDebtApi,
   restoreRunningDebtAccountApi,
   restoreSavingsGoalApi,
   reverseDebtPaymentApi,
   reverseRunningDebtEntryApi,
+  updateExpenseApi,
+  updateIncomeApi,
+  updateRecurringExpenseApi,
   updateRunningDebtAccountApi,
   updateSavingsGoalApi,
   updateSavingsGoalStatusApi,
@@ -57,6 +68,7 @@ import type {
   DonationRecord,
   ExpenseCategoryOption,
   ExpenseRecord,
+  IncomeCategoryOption,
   IncomeRecord,
   MatchHistoryRecord,
   MatchQueueItem,
@@ -93,6 +105,7 @@ export type QuickAddAction =
 
 interface FincopContextValue {
   wallets: Wallet[];
+  incomeCategories: IncomeCategoryOption[];
   expenseCategories: ExpenseCategoryOption[];
   incomes: IncomeRecord[];
   expenses: ExpenseRecord[];
@@ -131,16 +144,24 @@ interface FincopContextValue {
     payload: Partial<Omit<Wallet, 'id' | 'initialBalance'>>
   ) => Promise<boolean>;
 
-  // Incomes
-  addIncome: (payload: Omit<IncomeRecord, 'id'>) => void;
-  updateIncome: (id: string, payload: Omit<IncomeRecord, 'id'>) => void;
-  deleteIncome: (id: string) => void;
+  // Incomes (MySQL)
+  addIncome: (
+    payload: Omit<IncomeRecord, 'id'> & { idempotencyKey?: string }
+  ) => Promise<boolean>;
+  updateIncome: (id: string, payload: Omit<IncomeRecord, 'id'>) => Promise<boolean>;
+  deleteIncome: (id: string, reason?: string) => Promise<boolean>;
 
-  // Expenses
-  addExpense: (payload: Omit<ExpenseRecord, 'id'>) => void;
-  updateExpense: (id: string, payload: Omit<ExpenseRecord, 'id'>) => void;
-  deleteExpense: (id: string) => void;
-  markRecurringPaid: (expenseId: string, walletId: string) => void;
+  // Expenses (MySQL)
+  addExpense: (
+    payload: Omit<ExpenseRecord, 'id'> & { idempotencyKey?: string }
+  ) => Promise<boolean>;
+  updateExpense: (id: string, payload: Omit<ExpenseRecord, 'id'>) => Promise<boolean>;
+  deleteExpense: (id: string, reason?: string) => Promise<boolean>;
+  markRecurringPaid: (
+    expenseId: string,
+    walletId: string,
+    options?: { paidAt?: string; notes?: string; idempotencyKey?: string }
+  ) => Promise<boolean>;
 
   // Transfers
   addTransfer: (payload: Omit<WalletTransfer, 'id' | 'status'>) => boolean;
@@ -327,15 +348,6 @@ function sortFifoQueue(items: MatchQueueItem[]): MatchQueueItem[] {
   });
 }
 
-function advanceDueDate(dateStr: string, period?: 'MINGGUAN' | 'BULANAN' | 'TAHUNAN'): string {
-  const base = new Date(`${dateStr}T00:00:00`);
-  if (Number.isNaN(base.getTime())) return dateStr;
-  if (period === 'MINGGUAN') base.setDate(base.getDate() + 7);
-  else if (period === 'TAHUNAN') base.setFullYear(base.getFullYear() + 1);
-  else base.setMonth(base.getMonth() + 1);
-  return base.toISOString().slice(0, 10);
-}
-
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
@@ -343,7 +355,10 @@ function getErrorMessage(error: unknown, fallback: string): string {
 export function FincopStoreProvider({ children }: { children: ReactNode }) {
   // State persisten dari MySQL (TIDAK pernah di-seed ulang dengan mock data)
   const [wallets, setWallets] = useState<Wallet[]>([]);
+  const [incomeCategories, setIncomeCategories] = useState<IncomeCategoryOption[]>([]);
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategoryOption[]>([]);
+  const [incomes, setIncomes] = useState<IncomeRecord[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [debts, setDebts] = useState<DebtRecord[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [savingsAllocations, setSavingsAllocations] = useState<SavingsGoalAllocation[]>([]);
@@ -365,8 +380,6 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   const [financeError, setFinanceError] = useState<string | null>(null);
 
   // State modul lain (tidak diubah untuk menjaga cakupan)
-  const [incomes, setIncomes] = useState<IncomeRecord[]>(INITIAL_INCOMES);
-  const [expenses, setExpenses] = useState<ExpenseRecord[]>(INITIAL_EXPENSES);
   const [transfers, setTransfers] = useState<WalletTransfer[]>(INITIAL_TRANSFERS);
   const [donations, setDonations] = useState<DonationRecord[]>(INITIAL_DONATIONS);
   const [queue, setQueue] = useState<MatchQueueItem[]>(INITIAL_QUEUE);
@@ -393,32 +406,82 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     setFinanceLoading(true);
     try {
       const currentMonth = new Date().toISOString().slice(0, 7);
-      const [walletsRes, savingsRes, debtsRes, runningDebtsRes] = await Promise.all([
+      const [
+        walletsRes,
+        incomesRes,
+        expensesRes,
+        savingsRes,
+        debtsRes,
+        runningDebtsRes,
+      ] = await Promise.allSettled([
         fetchWalletsAndCategories(),
+        fetchIncomesData(),
+        fetchExpensesData(),
         fetchSavingsGoalsData(true),
         fetchDebtsData(true),
         fetchRunningDebtsData(true, currentMonth),
       ]);
-      setWallets(walletsRes.wallets);
-      setExpenseCategories(walletsRes.expenseCategories);
-      setSavingsGoals(savingsRes.goals);
-      setSavingsAllocations(savingsRes.allocations);
-      setSavingsContributions(savingsRes.contributions);
-      setSavingsAuditLogs(savingsRes.auditLogs);
-      setDebts(debtsRes.debts);
-      setDebtAuditLogs(debtsRes.auditLogs);
-      setRunningDebtAccounts(runningDebtsRes.accounts);
-      setRunningDebtAuditLogs(runningDebtsRes.auditLogs);
-      setRunningDebtSummary(runningDebtsRes.summary);
-      setCashLedger([...debtsRes.cashLedger, ...runningDebtsRes.cashLedger]);
-      setFinanceError(null);
-    } catch (error) {
-      setFinanceError(
-        getErrorMessage(
-          error,
-          'Gagal memuat data keuangan dari server MySQL. Pastikan server backend dan MySQL 8 aktif.'
-        )
-      );
+
+      const errors: string[] = [];
+      const collectedLedger: CashLedgerEntry[] = [];
+
+      if (walletsRes.status === 'fulfilled') {
+        setWallets(walletsRes.value.wallets);
+        if (expensesRes.status !== 'fulfilled') {
+          setExpenseCategories(walletsRes.value.expenseCategories);
+        }
+      } else {
+        errors.push(getErrorMessage(walletsRes.reason, 'Gagal memuat dompet.'));
+      }
+
+      if (incomesRes.status === 'fulfilled') {
+        setIncomes(incomesRes.value.incomes);
+        setIncomeCategories(incomesRes.value.incomeCategories);
+        collectedLedger.push(...incomesRes.value.cashLedger);
+      } else {
+        setIncomes([]);
+        errors.push(getErrorMessage(incomesRes.reason, 'Gagal memuat data pemasukan dari MySQL.'));
+      }
+
+      if (expensesRes.status === 'fulfilled') {
+        setExpenses(expensesRes.value.expenses);
+        setExpenseCategories(expensesRes.value.expenseCategories);
+        collectedLedger.push(...expensesRes.value.cashLedger);
+      } else {
+        setExpenses([]);
+        errors.push(
+          getErrorMessage(expensesRes.reason, 'Gagal memuat data pengeluaran dari MySQL.')
+        );
+      }
+
+      if (savingsRes.status === 'fulfilled') {
+        setSavingsGoals(savingsRes.value.goals);
+        setSavingsAllocations(savingsRes.value.allocations);
+        setSavingsContributions(savingsRes.value.contributions);
+        setSavingsAuditLogs(savingsRes.value.auditLogs);
+      } else {
+        errors.push(getErrorMessage(savingsRes.reason, 'Gagal memuat target tabungan.'));
+      }
+
+      if (debtsRes.status === 'fulfilled') {
+        setDebts(debtsRes.value.debts);
+        setDebtAuditLogs(debtsRes.value.auditLogs);
+        collectedLedger.push(...debtsRes.value.cashLedger);
+      } else {
+        errors.push(getErrorMessage(debtsRes.reason, 'Gagal memuat utang/piutang.'));
+      }
+
+      if (runningDebtsRes.status === 'fulfilled') {
+        setRunningDebtAccounts(runningDebtsRes.value.accounts);
+        setRunningDebtAuditLogs(runningDebtsRes.value.auditLogs);
+        setRunningDebtSummary(runningDebtsRes.value.summary);
+        collectedLedger.push(...runningDebtsRes.value.cashLedger);
+      } else {
+        errors.push(getErrorMessage(runningDebtsRes.reason, 'Gagal memuat utang berjalan.'));
+      }
+
+      setCashLedger(collectedLedger);
+      setFinanceError(errors.length > 0 ? errors[0] : null);
     } finally {
       setFinanceLoading(false);
     }
@@ -527,212 +590,286 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     [notify, refreshFinanceData]
   );
 
-  // --- Incomes ---
+  // --- Incomes (MySQL) ---
   const addIncome = useCallback(
-    (payload: Omit<IncomeRecord, 'id'>) => {
-      const id = `inc-${Date.now()}`;
-      setIncomes((prev) => [{ ...payload, id }, ...prev]);
-      setWallets((prev) =>
-        prev.map((w) =>
-          w.id === payload.walletId
-            ? { ...w, currentBalance: w.currentBalance + payload.amount }
-            : w
-        )
-      );
-      notify({
-        type: 'success',
-        title: 'Pemasukan Dicatat',
-        message: `${payload.title} masuk ke dompet terpilih.`,
-      });
+    async (payload: Omit<IncomeRecord, 'id'> & { idempotencyKey?: string }): Promise<boolean> => {
+      try {
+        await createIncomeApi({
+          transactionDate: payload.date,
+          title: payload.title,
+          categoryId: payload.categoryId,
+          categoryName: payload.category,
+          walletId: payload.walletId,
+          amount: payload.amount,
+          source: payload.source,
+          notes: payload.notes,
+          idempotencyKey: payload.idempotencyKey,
+        });
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Pemasukan Dicatat',
+          message: `${payload.title} berhasil disimpan ke MySQL dan saldo ${getWalletName(payload.walletId)} diperbarui.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Menyimpan Pemasukan',
+          message: getErrorMessage(error, 'Tidak dapat menyimpan pemasukan ke database MySQL.'),
+        });
+        return false;
+      }
     },
-    [notify]
+    [getWalletName, notify, refreshFinanceData]
   );
 
   const updateIncome = useCallback(
-    (id: string, payload: Omit<IncomeRecord, 'id'>) => {
-      const existing = incomes.find((i) => i.id === id);
-      if (!existing) return;
-      setIncomes((prev) => prev.map((i) => (i.id === id ? { ...payload, id } : i)));
-      setWallets((prev) =>
-        prev.map((w) => {
-          let bal = w.currentBalance;
-          if (w.id === existing.walletId) bal -= existing.amount;
-          if (w.id === payload.walletId) bal += payload.amount;
-          return { ...w, currentBalance: bal };
-        })
-      );
-      notify({
-        type: 'success',
-        title: 'Pemasukan Diperbarui',
-        message: `Perubahan pada "${payload.title}" disimpan.`,
-      });
+    async (id: string, payload: Omit<IncomeRecord, 'id'>): Promise<boolean> => {
+      try {
+        await updateIncomeApi(id, {
+          transactionDate: payload.date,
+          title: payload.title,
+          categoryId: payload.categoryId,
+          categoryName: payload.category,
+          walletId: payload.walletId,
+          amount: payload.amount,
+          source: payload.source,
+          notes: payload.notes,
+        });
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Pemasukan Diperbarui',
+          message: `Perubahan pada "${payload.title}" disimpan ke MySQL dan saldo dompet disinkronkan.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Memperbarui Pemasukan',
+          message: getErrorMessage(error, 'Perubahan pemasukan gagal disimpan ke MySQL.'),
+        });
+        return false;
+      }
     },
-    [incomes, notify]
+    [notify, refreshFinanceData]
   );
 
   const deleteIncome = useCallback(
-    (id: string) => {
+    async (id: string, reason?: string): Promise<boolean> => {
       const existing = incomes.find((i) => i.id === id);
-      if (!existing) return;
-      setIncomes((prev) => prev.filter((i) => i.id !== id));
-      setWallets((prev) =>
-        prev.map((w) =>
-          w.id === existing.walletId
-            ? { ...w, currentBalance: Math.max(0, w.currentBalance - existing.amount) }
-            : w
-        )
-      );
-      notify({
-        type: 'info',
-        title: 'Pemasukan Dibatalkan',
-        message: `Catatan "${existing.title}" dihapus dari daftar.`,
-      });
+      try {
+        const result = await deleteIncomeApi(id, reason);
+        await refreshFinanceData();
+        notify({
+          type: 'info',
+          title: 'Pemasukan Dibatalkan',
+          message: result.message || `Catatan "${existing?.title ?? id}" dibatalkan di MySQL.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Menghapus Pemasukan',
+          message: getErrorMessage(error, 'Penghapusan pemasukan gagal diproses di MySQL.'),
+        });
+        return false;
+      }
     },
-    [incomes, notify]
+    [incomes, notify, refreshFinanceData]
   );
 
-  // --- Expenses ---
+  // --- Expenses (MySQL) ---
   const addExpense = useCallback(
-    (payload: Omit<ExpenseRecord, 'id'>) => {
-      if (payload.status === 'LUNAS') {
-        const available = getWalletAvailableBalance(payload.walletId);
-        if (available < payload.amount) {
-          notify({
-            type: 'error',
-            title: 'Saldo Tersedia Tidak Mencukupi',
-            message: `Saldo tersedia ${getWalletName(payload.walletId)} hanya ${formatRupiah(available)} (sebagian dana dialokasikan ke Target Tabungan).`,
+    async (payload: Omit<ExpenseRecord, 'id'> & { idempotencyKey?: string }): Promise<boolean> => {
+      try {
+        if (payload.kind === 'RUTIN') {
+          await createRecurringExpenseApi({
+            title: payload.title,
+            categoryId: payload.categoryId,
+            categoryName: payload.category,
+            defaultWalletId: payload.walletId,
+            amount: payload.amount,
+            startDate: payload.date,
+            nextDueDate: payload.dueDate ?? payload.date,
+            period: payload.period ?? 'BULANAN',
+            notes: payload.notes,
+            idempotencyKey: payload.idempotencyKey,
           });
-          return;
+        } else {
+          await createExpenseApi({
+            transactionDate: payload.date,
+            title: payload.title,
+            categoryId: payload.categoryId,
+            categoryName: payload.category,
+            walletId: payload.walletId,
+            amount: payload.amount,
+            notes: payload.notes,
+            idempotencyKey: payload.idempotencyKey,
+          });
         }
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title:
+            payload.kind === 'RUTIN'
+              ? 'Jadwal Tagihan Rutin Disimpan'
+              : 'Pengeluaran Dicatat',
+          message:
+            payload.kind === 'RUTIN'
+              ? `Jadwal "${payload.title}" disimpan ke MySQL. Saldo belum berkurang sampai dibayar.`
+              : `${payload.title} disimpan ke MySQL dan saldo ${getWalletName(payload.walletId)} dikurangi.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Menyimpan Pengeluaran',
+          message: getErrorMessage(error, 'Pengeluaran gagal disimpan ke database MySQL.'),
+        });
+        return false;
       }
-
-      const id = `exp-${Date.now()}`;
-      setExpenses((prev) => [{ ...payload, id }, ...prev]);
-      if (payload.status === 'LUNAS') {
-        setWallets((prev) =>
-          prev.map((w) =>
-            w.id === payload.walletId
-              ? { ...w, currentBalance: w.currentBalance - payload.amount }
-              : w
-          )
-        );
-      }
-      notify({
-        type: 'success',
-        title:
-          payload.kind === 'RUTIN'
-            ? 'Jadwal Tagihan Rutin Ditambahkan'
-            : 'Pengeluaran Dicatat',
-        message:
-          payload.kind === 'RUTIN' && payload.status !== 'LUNAS'
-            ? 'Saldo belum berkurang sampai pembayaran dikonfirmasi.'
-            : `${payload.title} dicatat.`,
-      });
     },
-    [getWalletAvailableBalance, getWalletName, notify]
+    [getWalletName, notify, refreshFinanceData]
   );
 
   const updateExpense = useCallback(
-    (id: string, payload: Omit<ExpenseRecord, 'id'>) => {
+    async (id: string, payload: Omit<ExpenseRecord, 'id'>): Promise<boolean> => {
       const existing = expenses.find((e) => e.id === id);
-      if (!existing) return;
-      setExpenses((prev) => prev.map((e) => (e.id === id ? { ...payload, id } : e)));
-      setWallets((prev) =>
-        prev.map((w) => {
-          let bal = w.currentBalance;
-          if (existing.status === 'LUNAS' && w.id === existing.walletId) bal += existing.amount;
-          if (payload.status === 'LUNAS' && w.id === payload.walletId) bal -= payload.amount;
-          return { ...w, currentBalance: bal };
-        })
-      );
-      notify({
-        type: 'success',
-        title: 'Pengeluaran Diperbarui',
-        message: `Data "${payload.title}" diperbarui.`,
-      });
+      try {
+        if (existing?.recordSource === 'RECURRING_PAYMENT') {
+          notify({
+            type: 'error',
+            title: 'Tidak Dapat Diedit Langsung',
+            message:
+              'Riwayat pembayaran tagihan rutin yang sudah Lunas tidak dapat diedit langsung. Hapus/batalkan pembayaran bila perlu koreksi.',
+          });
+          return false;
+        }
+
+        if (existing?.recordSource === 'RECURRING_SCHEDULE' || id.startsWith('rec-')) {
+          const recurringId = existing?.recurringExpenseId ?? id.replace(/^rec-/, '');
+          await updateRecurringExpenseApi(recurringId, {
+            title: payload.title,
+            categoryId: payload.categoryId,
+            categoryName: payload.category,
+            defaultWalletId: payload.walletId,
+            amount: payload.amount,
+            startDate: payload.date,
+            nextDueDate: payload.dueDate ?? payload.date,
+            period: payload.period,
+            notes: payload.notes,
+          });
+        } else {
+          await updateExpenseApi(id, {
+            transactionDate: payload.date,
+            title: payload.title,
+            categoryId: payload.categoryId,
+            categoryName: payload.category,
+            walletId: payload.walletId,
+            amount: payload.amount,
+            notes: payload.notes,
+          });
+        }
+
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Pengeluaran Diperbarui',
+          message: `Perubahan "${payload.title}" berhasil disimpan ke MySQL.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Memperbarui Pengeluaran',
+          message: getErrorMessage(error, 'Perubahan pengeluaran gagal disimpan ke MySQL.'),
+        });
+        return false;
+      }
     },
-    [expenses, notify]
+    [expenses, notify, refreshFinanceData]
   );
 
   const deleteExpense = useCallback(
-    (id: string) => {
+    async (id: string, reason?: string): Promise<boolean> => {
       const existing = expenses.find((e) => e.id === id);
-      if (!existing) return;
-      setExpenses((prev) => prev.filter((e) => e.id !== id));
-      if (existing.status === 'LUNAS') {
-        setWallets((prev) =>
-          prev.map((w) =>
-            w.id === existing.walletId
-              ? { ...w, currentBalance: w.currentBalance + existing.amount }
-              : w
-          )
-        );
+      try {
+        let message = '';
+        if (existing?.recordSource === 'RECURRING_PAYMENT' || id.startsWith('recpay-')) {
+          const paymentId = id.replace(/^recpay-/, '');
+          const res = await deleteRecurringPaymentApi(paymentId, reason);
+          message = res.message;
+        } else if (existing?.recordSource === 'RECURRING_SCHEDULE' || id.startsWith('rec-')) {
+          const recurringId = existing?.recurringExpenseId ?? id.replace(/^rec-/, '');
+          const res = await deleteRecurringExpenseApi(recurringId);
+          message = res.message;
+        } else {
+          const res = await deleteExpenseApi(id, reason);
+          message = res.message;
+        }
+
+        await refreshFinanceData();
+        notify({
+          type: 'info',
+          title: 'Pengeluaran Dibatalkan',
+          message: message || `Catatan "${existing?.title ?? id}" diproses di MySQL.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Menghapus Pengeluaran',
+          message: getErrorMessage(error, 'Penghapusan pengeluaran gagal diproses di MySQL.'),
+        });
+        return false;
       }
-      notify({
-        type: 'info',
-        title: 'Pengeluaran Dihapus',
-        message: `Catatan "${existing.title}" dibatalkan.`,
-      });
     },
-    [expenses, notify]
+    [expenses, notify, refreshFinanceData]
   );
 
   const markRecurringPaid = useCallback(
-    (expenseId: string, walletId: string) => {
+    async (
+      expenseId: string,
+      walletId: string,
+      options?: { paidAt?: string; notes?: string; idempotencyKey?: string }
+    ): Promise<boolean> => {
       const target = expenses.find((e) => e.id === expenseId);
-      if (!target) return;
-      if (target.status === 'LUNAS') {
+      if (target && target.status === 'LUNAS') {
         notify({
           type: 'error',
           title: 'Pembayaran Ganda Dicegah',
           message: 'Tagihan periode ini sudah berstatus Lunas.',
         });
-        return;
+        return false;
       }
 
-      const sourceWallet = wallets.find((w) => w.id === walletId);
-      const available = getWalletAvailableBalance(walletId);
-      if (!sourceWallet || available < target.amount) {
+      const recurringId = target?.recurringExpenseId ?? expenseId.replace(/^rec-/, '');
+      try {
+        await payRecurringExpenseApi(recurringId, {
+          walletId,
+          paidAt: options?.paidAt,
+          notes: options?.notes,
+          idempotencyKey: options?.idempotencyKey,
+        });
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Tagihan Dibayar & Jadwal Baru Dibuat',
+          message: `${target?.title ?? 'Tagihan rutin'} dibayar dari ${getWalletName(walletId)} dan tersimpan di MySQL.`,
+        });
+        return true;
+      } catch (error) {
         notify({
           type: 'error',
-          title: 'Saldo Tersedia Tidak Mencukupi',
-          message: `Saldo tersedia ${sourceWallet?.name ?? 'dompet'} (${formatRupiah(available)}) kurang untuk tagihan ini.`,
+          title: 'Gagal Membayar Tagihan',
+          message: getErrorMessage(error, 'Pembayaran tagihan rutin gagal disimpan ke MySQL.'),
         });
-        return;
+        return false;
       }
-
-      setWallets((prev) =>
-        prev.map((w) =>
-          w.id === walletId ? { ...w, currentBalance: w.currentBalance - target.amount } : w
-        )
-      );
-
-      const nextDue = target.dueDate ? advanceDueDate(target.dueDate, target.period) : undefined;
-      setExpenses((prev) => [
-        ...prev.map((e) =>
-          e.id === expenseId ? { ...e, status: 'LUNAS' as const, walletId } : e
-        ),
-        ...(nextDue
-          ? [
-              {
-                ...target,
-                id: `exp-${Date.now()}`,
-                date: target.dueDate ?? target.date,
-                dueDate: nextDue,
-                status: 'BELUM_DIBAYAR' as const,
-                notes: `Jadwal otomatis periode berikutnya (${target.period ?? 'BULANAN'})`,
-              },
-            ]
-          : []),
-      ]);
-
-      notify({
-        type: 'success',
-        title: 'Tagihan Dibayar & Jadwal Baru Dibuat',
-        message: `${target.title} dibayar dari ${sourceWallet.name}.`,
-      });
     },
-    [expenses, wallets, getWalletAvailableBalance, notify]
+    [expenses, getWalletName, notify, refreshFinanceData]
   );
 
   // --- Transfers ---
@@ -1617,13 +1754,15 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     ): Promise<boolean> => {
       try {
         const normalized = payload.category.toLowerCase();
+        const nonRecurringCats = expenseCategories.filter((c) => !c.isRecurringType);
+        const catPool = nonRecurringCats.length > 0 ? nonRecurringCats : expenseCategories;
         const matchedCat =
-          expenseCategories.find(
+          catPool.find(
             (c) =>
               c.name.toLowerCase() === normalized ||
               c.slug.toLowerCase() === normalized ||
               (normalized === 'makanan' && c.slug === 'makan')
-          ) ?? expenseCategories[0];
+          ) ?? catPool[0];
 
         if (!matchedCat) {
           notify({
@@ -1804,8 +1943,6 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   );
 
   const resetPrototypeData = useCallback(() => {
-    setIncomes(INITIAL_INCOMES);
-    setExpenses(INITIAL_EXPENSES);
     setTransfers(INITIAL_TRANSFERS);
     setDonations(INITIAL_DONATIONS);
     setQueue(INITIAL_QUEUE);
@@ -1825,6 +1962,7 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
 
   const value: FincopContextValue = {
     wallets,
+    incomeCategories,
     expenseCategories,
     incomes,
     expenses,

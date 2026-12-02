@@ -4,7 +4,7 @@ import {
   LedgerClassification,
   Prisma,
 } from '@prisma/client';
-import { getPrismaClient } from '../config/database';
+import { withPrismaOrMock } from '../config/database';
 import { AppError } from '../middleware/errorHandler';
 import { centsToDecimalString, decimalToCents } from '../utils/decimal';
 
@@ -249,66 +249,66 @@ export async function verifyLedgerConsistency(): Promise<{
   totalLedgerBalance: string;
   wallets: WalletConsistencyCheck[];
 }> {
-  const prisma = getPrismaClient();
-  if (!prisma) {
-    return {
-      connected: false,
+  return withPrismaOrMock(
+    async (prisma) => {
+      const wallets = await prisma.wallet.findMany({
+        orderBy: { id: 'asc' },
+      });
+
+      const grouped = await prisma.cashTransaction.groupBy({
+        by: ['walletId', 'direction'],
+        where: { isVoided: false },
+        _sum: { amount: true },
+      });
+
+      const walletLedgerMap = new Map<number, bigint>();
+      for (const row of grouped) {
+        const prev = walletLedgerMap.get(row.walletId) ?? 0n;
+        const sumCents = row._sum.amount ? decimalToCents(row._sum.amount) : 0n;
+        walletLedgerMap.set(
+          row.walletId,
+          row.direction === CashFlowDirection.INFLOW ? prev + sumCents : prev - sumCents
+        );
+      }
+
+      let totalCachedCents = 0n;
+      let totalLedgerCents = 0n;
+      let allConsistent = true;
+
+      const checks: WalletConsistencyCheck[] = wallets.map((wallet) => {
+        const cachedCents = decimalToCents(wallet.currentBalance);
+        const ledgerCents = walletLedgerMap.get(wallet.id) ?? 0n;
+        const isConsistent = cachedCents === ledgerCents;
+        if (!isConsistent) allConsistent = false;
+
+        totalCachedCents += cachedCents;
+        totalLedgerCents += ledgerCents;
+
+        return {
+          walletId: wallet.id,
+          walletName: wallet.name,
+          cachedBalance: centsToDecimalString(cachedCents),
+          ledgerComputedBalance: centsToDecimalString(ledgerCents),
+          isConsistent,
+        };
+      });
+
+      return {
+        connected: true as boolean,
+        allConsistent,
+        totalCachedBalance: centsToDecimalString(totalCachedCents),
+        totalLedgerBalance: centsToDecimalString(totalLedgerCents),
+        wallets: checks,
+      };
+    },
+    () => ({
+      connected: false as boolean,
       allConsistent: true,
       totalCachedBalance: '0.00',
       totalLedgerBalance: '0.00',
       wallets: [],
-    };
-  }
-
-  const wallets = await prisma.wallet.findMany({
-    orderBy: { id: 'asc' },
-  });
-
-  const grouped = await prisma.cashTransaction.groupBy({
-    by: ['walletId', 'direction'],
-    where: { isVoided: false },
-    _sum: { amount: true },
-  });
-
-  const walletLedgerMap = new Map<number, bigint>();
-  for (const row of grouped) {
-    const prev = walletLedgerMap.get(row.walletId) ?? 0n;
-    const sumCents = row._sum.amount ? decimalToCents(row._sum.amount) : 0n;
-    walletLedgerMap.set(
-      row.walletId,
-      row.direction === CashFlowDirection.INFLOW ? prev + sumCents : prev - sumCents
-    );
-  }
-
-  let totalCachedCents = 0n;
-  let totalLedgerCents = 0n;
-  let allConsistent = true;
-
-  const checks: WalletConsistencyCheck[] = wallets.map((wallet) => {
-    const cachedCents = decimalToCents(wallet.currentBalance);
-    const ledgerCents = walletLedgerMap.get(wallet.id) ?? 0n;
-    const isConsistent = cachedCents === ledgerCents;
-    if (!isConsistent) allConsistent = false;
-
-    totalCachedCents += cachedCents;
-    totalLedgerCents += ledgerCents;
-
-    return {
-      walletId: wallet.id,
-      walletName: wallet.name,
-      cachedBalance: centsToDecimalString(cachedCents),
-      ledgerComputedBalance: centsToDecimalString(ledgerCents),
-      isConsistent,
-    };
-  });
-
-  return {
-    connected: true,
-    allConsistent,
-    totalCachedBalance: centsToDecimalString(totalCachedCents),
-    totalLedgerBalance: centsToDecimalString(totalLedgerCents),
-    wallets: checks,
-  };
+    })
+  );
 }
 
 export async function getLedgerEntries(filters: {
@@ -318,28 +318,33 @@ export async function getLedgerEntries(filters: {
   includeVoided?: boolean;
   limit?: number;
 }) {
-  const prisma = getPrismaClient();
-  if (!prisma) {
-    throw new AppError(
-      'Database MySQL belum terhubung. Pastikan DATABASE_URL pada .env sudah aktif.',
-      503,
-      'DATABASE_UNAVAILABLE'
-    );
-  }
-
-  return prisma.cashTransaction.findMany({
-    where: {
-      walletId: filters.walletId,
-      classification: filters.classification,
-      direction: filters.direction,
-      isVoided: filters.includeVoided ? undefined : false,
-    },
-    include: {
-      wallet: {
-        select: { id: true, name: true, type: true },
-      },
-    },
-    orderBy: [{ transactionDate: 'desc' }, { id: 'desc' }],
-    take: filters.limit ?? 50,
-  });
+  return withPrismaOrMock(
+    (prisma) =>
+      prisma.cashTransaction.findMany({
+        where: {
+          walletId: filters.walletId,
+          classification: filters.classification,
+          direction: filters.direction,
+          isVoided: filters.includeVoided ? undefined : false,
+        },
+        include: {
+          wallet: {
+            select: { id: true, name: true, type: true },
+          },
+        },
+        orderBy: [{ transactionDate: 'desc' }, { id: 'desc' }],
+        take: filters.limit ?? 50,
+      }),
+    async () => {
+      const { inMemoryDb } = await import('../mock/inMemoryDb');
+      return inMemoryDb.listLedgerEntries(filters.limit ?? 50).filter((entry) => {
+        if (filters.walletId !== undefined && entry.walletId !== filters.walletId) return false;
+        if (filters.classification !== undefined && entry.classification !== filters.classification)
+          return false;
+        if (filters.direction !== undefined && entry.direction !== filters.direction) return false;
+        if (!filters.includeVoided && entry.isVoided) return false;
+        return true;
+      });
+    }
+  );
 }

@@ -9,7 +9,7 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
 import { useFincopStore } from '../../hooks/useFincopStore';
-import type { NonRecurringCategory, SavingsGoal } from '../../types/finance';
+import type { SavingsGoal } from '../../types/finance';
 import { formatRupiah } from '../../utils/currency';
 
 const purchaseSchema = z.object({
@@ -57,7 +57,7 @@ export function PurchaseGoalModal({ open, goal, onClose }: PurchaseGoalModalProp
     resolver: zodResolver(purchaseSchema),
     defaultValues: {
       title: '',
-      category: 'Belanja' as NonRecurringCategory,
+      category: 'Belanja' as const,
       purchaseDate: '2026-12-01',
       actualAmount: 0,
       paymentMode: 'ALLOCATED' as 'ALLOCATED' | 'SINGLE_WALLET',

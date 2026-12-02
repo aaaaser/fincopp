@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
-import { requirePrisma } from '../config/database';
+import { withPrismaOrMock } from '../config/database';
+import { inMemoryDb } from '../mock/inMemoryDb';
 import {
   createWalletTx,
   listNonRecurringExpenseCategories,
@@ -15,17 +16,22 @@ export async function listWalletsController(
   next: NextFunction
 ): Promise<void> {
   try {
-    const prisma = requirePrisma();
-    const [wallets, expenseCategories] = await Promise.all([
-      listWalletsWithAllocations(prisma),
-      listNonRecurringExpenseCategories(prisma),
-    ]);
+    const data = await withPrismaOrMock(
+      async (prisma) => {
+        const [wallets, expenseCategories] = await Promise.all([
+          listWalletsWithAllocations(prisma),
+          listNonRecurringExpenseCategories(prisma),
+        ]);
+        return { wallets, expenseCategories };
+      },
+      () => ({
+        wallets: inMemoryDb.listWalletsWithAllocations(),
+        expenseCategories: inMemoryDb.listExpenseCategories(),
+      })
+    );
     res.status(200).json({
       success: true,
-      data: {
-        wallets,
-        expenseCategories,
-      },
+      data,
     });
   } catch (error) {
     next(error);
@@ -38,8 +44,10 @@ export async function listExpenseCategoriesController(
   next: NextFunction
 ): Promise<void> {
   try {
-    const prisma = requirePrisma();
-    const categories = await listNonRecurringExpenseCategories(prisma);
+    const categories = await withPrismaOrMock(
+      (prisma) => listNonRecurringExpenseCategories(prisma),
+      () => inMemoryDb.listExpenseCategories()
+    );
     res.status(200).json({
       success: true,
       data: categories,
@@ -56,8 +64,10 @@ export async function createWalletController(
 ): Promise<void> {
   try {
     const payload = createWalletSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const created = await prisma.$transaction((tx) => createWalletTx(tx, payload));
+    const created = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => createWalletTx(tx, payload)),
+      () => inMemoryDb.createWallet(payload)
+    );
     res.status(201).json({
       success: true,
       data: created,
@@ -75,8 +85,10 @@ export async function updateWalletController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const payload = updateWalletSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const updated = await prisma.$transaction((tx) => updateWalletTx(tx, id, payload));
+    const updated = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => updateWalletTx(tx, id, payload)),
+      () => inMemoryDb.updateWallet(id, payload)
+    );
     res.status(200).json({
       success: true,
       data: updated,

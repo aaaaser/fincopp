@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
+import { isDatabaseConnectionError } from '../config/database';
 
 export class AppError extends Error {
   public readonly statusCode: number;
@@ -55,6 +56,17 @@ export function errorHandler(
     return;
   }
 
+  if (isDatabaseConnectionError(err)) {
+    res.status(503).json({
+      success: false,
+      error: {
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'Tidak dapat terhubung ke server MySQL. Pastikan layanan MySQL 8 sedang berjalan.',
+      },
+    });
+    return;
+  }
+
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     if (err.code === 'P2002') {
       res.status(409).json({
@@ -86,17 +98,6 @@ export function errorHandler(
       });
       return;
     }
-  }
-
-  if (err instanceof Prisma.PrismaClientInitializationError) {
-    res.status(503).json({
-      success: false,
-      error: {
-        code: 'DATABASE_UNAVAILABLE',
-        message: 'Tidak dapat terhubung ke server MySQL. Pastikan layanan MySQL 8 sedang berjalan.',
-      },
-    });
-    return;
   }
 
   const message = err instanceof Error ? err.message : 'Terjadi kesalahan internal pada server.';

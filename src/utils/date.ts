@@ -33,13 +33,22 @@ export function formatWaktuSingkat(dateInput: string | Date): string {
 }
 
 export type ReportPeriodPreset = 'TODAY' | 'WEEK' | 'MONTH' | 'YEAR' | 'CUSTOM';
+export type TransactionPeriodFilter = 'ALL' | 'MONTH' | 'YEAR' | 'CUSTOM';
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export function isDateInRange(
   dateStr: string,
   preset: ReportPeriodPreset,
   customStart?: string,
   customEnd?: string,
-  referenceDateStr = '2026-11-18'
+  referenceDateStr = getTodayIsoDate()
 ): boolean {
   const dateOnly = dateStr.slice(0, 10);
   if (preset === 'CUSTOM') {
@@ -73,4 +82,17 @@ export function isDateInRange(
   }
 
   return true;
+}
+
+export function isDateInTransactionPeriod(
+  dateStr: string,
+  period: TransactionPeriodFilter,
+  customStart?: string,
+  customEnd?: string,
+  referenceDateStr = getTodayIsoDate()
+): boolean {
+  if (period === 'ALL') return true;
+  if (period === 'MONTH') return isDateInRange(dateStr, 'MONTH', undefined, undefined, referenceDateStr);
+  if (period === 'YEAR') return isDateInRange(dateStr, 'YEAR', undefined, undefined, referenceDateStr);
+  return isDateInRange(dateStr, 'CUSTOM', customStart, customEnd, referenceDateStr);
 }

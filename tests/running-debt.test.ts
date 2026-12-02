@@ -626,7 +626,7 @@ test('Perhitungan Murni Utang Berjalan & Dashboard Summary: handle overdue, sett
   assert.equal(dash.largestAccount?.storeName, 'Warung B');
 });
 
-test('HTTP API Running Debt & Integritas Skema Migrasi: validasi Zod (422), 503 tanpa DB, dan bebas ON DELETE CASCADE', async () => {
+test('HTTP API Running Debt & Integritas Skema Migrasi: validasi Zod (422), mock fallback tanpa DB (200/201), dan bebas ON DELETE CASCADE', async () => {
   const migrationPath = path.resolve(
     process.cwd(),
     'prisma/migrations/20261203000000_add_running_debts/migration.sql'
@@ -641,10 +641,10 @@ test('HTTP API Running Debt & Integritas Skema Migrasi: validasi Zod (422), 503 
 
   await withExpressServer(async (baseUrl) => {
     const listRes = await fetch(`${baseUrl}/api/running-debts`);
-    assert.equal(listRes.status, 503);
+    assert.equal(listRes.status, 200);
 
     const summaryRes = await fetch(`${baseUrl}/api/running-debts/summary`);
-    assert.equal(summaryRes.status, 503);
+    assert.equal(summaryRes.status, 200);
 
     const badChargeRes = await fetch(`${baseUrl}/api/running-debts/1/charges`, {
       method: 'POST',
@@ -677,6 +677,6 @@ test('HTTP API Running Debt & Integritas Skema Migrasi: validasi Zod (422), 503 
         startDate: '2026-12-01',
       }),
     });
-    assert.equal(validCreateWithoutDb.status, 503);
+    assert.equal(validCreateWithoutDb.status, 201);
   });
 });

@@ -12,6 +12,7 @@ import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { DateRangePicker } from '../../components/common/DateRangePicker';
 import { FilterDropdown } from '../../components/common/FilterDropdown';
 import { PageHeader } from '../../components/common/PageHeader';
 import { StatCard } from '../../components/common/StatCard';
@@ -25,16 +26,17 @@ import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { Select } from '../../components/ui/Select';
 import { useFincopStore } from '../../hooks/useFincopStore';
-import type {
-  ExpenseRecord,
-  NonRecurringCategory,
-  RecurringCategory,
-} from '../../types/finance';
+import type { ExpenseRecord } from '../../types/finance';
 import { formatRupiah } from '../../utils/currency';
-import { formatTanggalSingkat } from '../../utils/date';
+import {
+  formatTanggalSingkat,
+  getTodayIsoDate,
+  isDateInTransactionPeriod,
+  type TransactionPeriodFilter,
+} from '../../utils/date';
 
-const NON_RECURRING_CATEGORIES: NonRecurringCategory[] = [
-  'Makanan',
+const FALLBACK_NON_RECURRING_CATEGORIES = [
+  'Makan',
   'Transportasi',
   'Belanja',
   'Hiburan',
@@ -42,7 +44,7 @@ const NON_RECURRING_CATEGORIES: NonRecurringCategory[] = [
   'Lainnya',
 ];
 
-const RECURRING_CATEGORIES: RecurringCategory[] = [
+const FALLBACK_RECURRING_CATEGORIES = [
   'WiFi',
   'Listrik',
   'BPJS',
@@ -55,21 +57,29 @@ const RECURRING_CATEGORIES: RecurringCategory[] = [
 
 const expenseSchema = z.object({
   kind: z.enum(['TIDAK_RUTIN', 'RUTIN']),
-  title: z.string().min(2, 'Nama pengeluaran minimal 2 karakter'),
-  category: z.string().min(1),
+  title: z.string().trim().min(2, 'Nama pengeluaran minimal 2 karakter'),
+  category: z.string().min(1, 'Kategori wajib dipilih'),
   amount: z.coerce.number().positive('Nominal harus lebih dari 0'),
   date: z.string().min(1, 'Tanggal wajib diisi'),
   dueDate: z.string().optional(),
   period: z.enum(['MINGGUAN', 'BULANAN', 'TAHUNAN']).optional(),
-  walletId: z.string().min(1),
+  walletId: z.string().min(1, 'Dompet wajib dipilih'),
   notes: z.string().optional(),
 });
 
 type ExpenseFormValues = z.infer<typeof expenseSchema>;
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function ExpensesPage() {
   const {
     expenses,
+    expenseCategories,
     wallets,
     getWalletName,
     addExpense,
@@ -78,27 +88,55 @@ export function ExpensesPage() {
     markRecurringPaid,
   } = useFincopStore();
 
+  const todayStr = getTodayIsoDate();
+  const currentMonthPrefix = todayStr.slice(0, 7);
+
   const [activeTab, setActiveTab] = useState<'TIDAK_RUTIN' | 'RUTIN'>('TIDAK_RUTIN');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [walletFilter, setWalletFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [periodFilter, setPeriodFilter] = useState<TransactionPeriodFilter>('ALL');
+  const [customStartDate, setCustomStartDate] = useState(`${currentMonthPrefix}-01`);
+  const [customEndDate, setCustomEndDate] = useState(todayStr);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ExpenseRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ExpenseRecord | null>(null);
   const [payTarget, setPayTarget] = useState<ExpenseRecord | null>(null);
-  const [payWalletId, setPayWalletId] = useState<string>(wallets[0]?.id ?? '');
+  const [payWalletId, setPayWalletId] = useState<string>('');
+  const [payDate, setPayDate] = useState<string>(todayStr);
+  const [submitting, setSubmitting] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
 
-  const defaultWalletId = wallets[0]?.id ?? '';
+  const activeWallets = useMemo(() => wallets.filter((w) => w.isActive), [wallets]);
+  const defaultWalletId = activeWallets[0]?.id ?? wallets[0]?.id ?? '';
+
+  const nonRecurringCategoryOptions = useMemo(() => {
+    const fromDb = expenseCategories.filter((c) => !c.isRecurringType);
+    if (fromDb.length > 0) {
+      return fromDb.map((c) => ({ id: c.id, name: c.name }));
+    }
+    return FALLBACK_NON_RECURRING_CATEGORIES.map((name) => ({ id: '', name }));
+  }, [expenseCategories]);
+
+  const recurringCategoryOptions = useMemo(() => {
+    const fromDb = expenseCategories.filter((c) => c.isRecurringType);
+    if (fromDb.length > 0) {
+      return fromDb.map((c) => ({ id: c.id, name: c.name }));
+    }
+    return FALLBACK_RECURRING_CATEGORIES.map((name) => ({ id: '', name }));
+  }, [expenseCategories]);
 
   const form = useForm({
     resolver: zodResolver(expenseSchema),
     defaultValues: {
       kind: 'TIDAK_RUTIN' as 'TIDAK_RUTIN' | 'RUTIN',
       title: '',
-      category: 'Makanan',
+      category: nonRecurringCategoryOptions[0]?.name ?? 'Makan',
       amount: 0,
-      date: '2026-11-18',
-      dueDate: '2026-11-25',
+      date: todayStr,
+      dueDate: todayStr,
       period: 'BULANAN' as const,
       walletId: defaultWalletId,
       notes: '',
@@ -108,14 +146,19 @@ export function ExpensesPage() {
   const watchKind = form.watch('kind');
 
   const openCreateModal = () => {
+    const today = getTodayIsoDate();
     setEditing(null);
+    setIdempotencyKey(generateIdempotencyKey());
     form.reset({
       kind: activeTab,
       title: '',
-      category: activeTab === 'RUTIN' ? 'WiFi' : 'Makanan',
+      category:
+        activeTab === 'RUTIN'
+          ? recurringCategoryOptions[0]?.name ?? 'WiFi'
+          : nonRecurringCategoryOptions[0]?.name ?? 'Makan',
       amount: 0,
-      date: '2026-11-18',
-      dueDate: '2026-11-25',
+      date: today,
+      dueDate: today,
       period: 'BULANAN',
       walletId: defaultWalletId,
       notes: '',
@@ -125,13 +168,14 @@ export function ExpensesPage() {
 
   const openEditModal = (row: ExpenseRecord) => {
     setEditing(row);
+    setIdempotencyKey(generateIdempotencyKey());
     form.reset({
       kind: row.kind,
       title: row.title,
       category: row.category,
       amount: row.amount,
       date: row.date,
-      dueDate: row.dueDate ?? '2026-11-25',
+      dueDate: row.dueDate ?? row.date,
       period: row.period ?? 'BULANAN',
       walletId: row.walletId,
       notes: row.notes ?? '',
@@ -139,13 +183,20 @@ export function ExpensesPage() {
     setModalOpen(true);
   };
 
-  const handleSubmit = form.handleSubmit((raw) => {
+  const handleSubmit = form.handleSubmit(async (raw) => {
+    if (submitting) return;
     const data = raw as ExpenseFormValues;
     const isRecurring = data.kind === 'RUTIN';
+    const catPool = isRecurring ? recurringCategoryOptions : nonRecurringCategoryOptions;
+    const matchedCat = catPool.find(
+      (c) => c.name.toLowerCase() === data.category.toLowerCase()
+    );
+
     const payload: Omit<ExpenseRecord, 'id'> = {
-      title: data.title,
+      title: data.title.trim(),
       kind: data.kind,
-      category: data.category as RecurringCategory | NonRecurringCategory,
+      category: data.category,
+      categoryId: matchedCat?.id || undefined,
       amount: Number(data.amount),
       date: data.date,
       dueDate: isRecurring ? data.dueDate : undefined,
@@ -153,21 +204,73 @@ export function ExpensesPage() {
       status: editing ? editing.status : isRecurring ? 'BELUM_DIBAYAR' : 'LUNAS',
       walletId: data.walletId,
       reminderDays: isRecurring ? [7, 3, 1] : undefined,
-      notes: data.notes,
+      notes: data.notes?.trim() || undefined,
     };
-    if (editing) {
-      updateExpense(editing.id, payload);
-    } else {
-      addExpense(payload);
+
+    setSubmitting(true);
+    try {
+      const ok = editing
+        ? await updateExpense(editing.id, payload)
+        : await addExpense({ ...payload, idempotencyKey });
+      if (ok) {
+        setModalOpen(false);
+        setEditing(null);
+      }
+    } finally {
+      setSubmitting(false);
     }
-    setModalOpen(false);
   });
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await deleteExpense(
+        deleteTarget.id,
+        `Dihapus oleh pengguna: ${deleteTarget.title}`
+      );
+      if (ok) {
+        setDeleteTarget(null);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmPayRecurring = async () => {
+    if (!payTarget || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await markRecurringPaid(payTarget.id, payWalletId || defaultWalletId, {
+        paidAt: payDate,
+        idempotencyKey,
+      });
+      if (ok) {
+        setPayTarget(null);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const filteredRows = useMemo(() => {
     return expenses.filter((item) => {
       if (item.kind !== activeTab) return false;
       if (categoryFilter !== 'ALL' && item.category !== categoryFilter) return false;
+      if (walletFilter !== 'ALL' && item.walletId !== walletFilter) return false;
       if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+      const targetDate = activeTab === 'RUTIN' ? item.dueDate ?? item.date : item.date;
+      if (
+        !isDateInTransactionPeriod(
+          targetDate,
+          periodFilter,
+          customStartDate,
+          customEndDate,
+          todayStr
+        )
+      ) {
+        return false;
+      }
       if (search.trim()) {
         const q = search.toLowerCase();
         return (
@@ -178,7 +281,18 @@ export function ExpensesPage() {
       }
       return true;
     });
-  }, [expenses, activeTab, categoryFilter, statusFilter, search]);
+  }, [
+    expenses,
+    activeTab,
+    categoryFilter,
+    walletFilter,
+    statusFilter,
+    periodFilter,
+    customStartDate,
+    customEndDate,
+    todayStr,
+    search,
+  ]);
 
   const nonRecurringTotal = useMemo(
     () =>
@@ -227,6 +341,11 @@ export function ExpensesPage() {
       render: (r) => (
         <div>
           <p className="font-medium text-[#252525] dark:text-[#E6E6E6]">{r.title}</p>
+          {r.linkedSavingsGoalName ? (
+            <p className="text-[11px] text-[#E87932]">
+              Pembelian Target Tabungan: {r.linkedSavingsGoalName}
+            </p>
+          ) : null}
           {r.notes ? (
             <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">{r.notes}</p>
           ) : null}
@@ -277,46 +396,63 @@ export function ExpensesPage() {
       key: 'actions',
       header: 'Aksi',
       align: 'right',
-      render: (r) => (
-        <div className="inline-flex items-center justify-end gap-1">
-          {r.kind === 'RUTIN' && r.status !== 'LUNAS' ? (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setPayTarget(r);
-                setPayWalletId(r.walletId);
-              }}
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Tandai Sudah Dibayar
-            </Button>
-          ) : null}
-          <Button variant="ghost" size="sm" onClick={() => openEditModal(r)} aria-label="Edit">
-            <Pencil className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setDeleteTarget(r)}
-            aria-label="Hapus"
-            className="text-[#D44C47]"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      ),
+      render: (r) => {
+        const isPaidRecurringLog = r.recordSource === 'RECURRING_PAYMENT';
+        return (
+          <div className="inline-flex items-center justify-end gap-1">
+            {r.kind === 'RUTIN' && r.status !== 'LUNAS' ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={submitting}
+                onClick={() => {
+                  setPayTarget(r);
+                  setPayWalletId(r.walletId || defaultWalletId);
+                  setPayDate(getTodayIsoDate());
+                  setIdempotencyKey(generateIdempotencyKey());
+                }}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Tandai Sudah Dibayar
+              </Button>
+            ) : null}
+            {!isPaidRecurringLog ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={submitting}
+                onClick={() => openEditModal(r)}
+                aria-label="Edit"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </Button>
+            ) : null}
+            {!r.linkedSavingsGoalName ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={submitting}
+                onClick={() => setDeleteTarget(r)}
+                aria-label="Hapus"
+                className="text-[#D44C47]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            ) : null}
+          </div>
+        );
+      },
     },
   ];
 
   const categoryChoices =
-    activeTab === 'RUTIN' ? RECURRING_CATEGORIES : NON_RECURRING_CATEGORIES;
+    activeTab === 'RUTIN' ? recurringCategoryOptions : nonRecurringCategoryOptions;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Pengeluaran & Tagihan Rutin"
-        subtitle="Pisahkan pengeluaran harian tidak rutin dengan jadwal tagihan rutin beserta pengingat jatuh tempo."
+        subtitle="Pisahkan pengeluaran harian tidak rutin dengan jadwal tagihan rutin beserta pengingat jatuh tempo langsung di MySQL."
         actions={
           <Button variant="primary" size="sm" onClick={openCreateModal}>
             <Plus className="h-3.5 w-3.5" />
@@ -329,7 +465,7 @@ export function ExpensesPage() {
         <StatCard
           label="Pengeluaran Tidak Rutin"
           value={formatRupiah(nonRecurringTotal)}
-          helperText="Langsung memotong saldo saat dicatat"
+          helperText="Langsung memotong saldo tersedia dompet di MySQL"
           icon={ArrowUpRight}
           tone="danger"
         />
@@ -389,16 +525,25 @@ export function ExpensesPage() {
         rowKey={(r) => r.id}
         searchValue={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Cari nama pengeluaran atau kategori..."
+        searchPlaceholder="Cari nama pengeluaran, kategori, atau catatan..."
         filterControls={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             <FilterDropdown
               ariaLabel="Filter kategori"
               value={categoryFilter}
               onChange={setCategoryFilter}
               options={[
                 { value: 'ALL', label: 'Semua Kategori' },
-                ...categoryChoices.map((c) => ({ value: c, label: c })),
+                ...categoryChoices.map((c) => ({ value: c.name, label: c.name })),
+              ]}
+            />
+            <FilterDropdown
+              ariaLabel="Filter dompet"
+              value={walletFilter}
+              onChange={setWalletFilter}
+              options={[
+                { value: 'ALL', label: 'Semua Dompet' },
+                ...wallets.map((w) => ({ value: w.id, label: w.name })),
               ]}
             />
             {activeTab === 'RUTIN' ? (
@@ -414,9 +559,28 @@ export function ExpensesPage() {
                 ]}
               />
             ) : null}
-          </>
+            <FilterDropdown
+              ariaLabel="Filter periode pengeluaran"
+              value={periodFilter}
+              onChange={(val) => setPeriodFilter(val as TransactionPeriodFilter)}
+              options={[
+                { value: 'ALL', label: 'Semua Periode' },
+                { value: 'MONTH', label: 'Bulan Ini' },
+                { value: 'YEAR', label: 'Tahun Ini' },
+                { value: 'CUSTOM', label: 'Rentang Tanggal' },
+              ]}
+            />
+            {periodFilter === 'CUSTOM' ? (
+              <DateRangePicker
+                startDate={customStartDate}
+                endDate={customEndDate}
+                onStartDateChange={setCustomStartDate}
+                onEndDateChange={setCustomEndDate}
+              />
+            ) : null}
+          </div>
         }
-        emptyMessage="Tidak ada data pengeluaran pada tab ini."
+        emptyMessage="Tidak ada data pengeluaran di database MySQL pada tab dan filter ini."
       />
 
       {/* Modal Tambah / Edit */}
@@ -431,17 +595,23 @@ export function ExpensesPage() {
         }
         subtitle={
           watchKind === 'RUTIN'
-            ? 'Tagihan rutin tidak memotong saldo sampai Anda menekan "Tandai Sudah Dibayar".'
-            : 'Pengeluaran tidak rutin langsung mengurangi saldo dompet terpilih.'
+            ? 'Tagihan rutin disimpan di MySQL dan tidak memotong saldo sampai Anda menekan "Tandai Sudah Dibayar".'
+            : 'Pengeluaran tidak rutin disimpan permanen ke MySQL dan langsung mengurangi saldo dompet terpilih.'
         }
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          if (!submitting) setModalOpen(false);
+        }}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setModalOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setModalOpen(false)}
+            >
               Batal
             </Button>
-            <Button variant="primary" onClick={handleSubmit}>
-              {editing ? 'Simpan Perubahan' : 'Simpan'}
+            <Button variant="primary" disabled={submitting} onClick={handleSubmit}>
+              {submitting ? 'Menyimpan...' : editing ? 'Simpan Perubahan' : 'Simpan'}
             </Button>
           </>
         }
@@ -460,16 +630,19 @@ export function ExpensesPage() {
             <Select
               label="Kategori"
               options={(watchKind === 'RUTIN'
-                ? RECURRING_CATEGORIES
-                : NON_RECURRING_CATEGORIES
-              ).map((c) => ({ value: c, label: c }))}
+                ? recurringCategoryOptions
+                : nonRecurringCategoryOptions
+              ).map((c) => ({ value: c.name, label: c.name }))}
+              error={form.formState.errors.category?.message}
               {...form.register('category')}
             />
           </div>
 
           <Input
             label="Nama Pengeluaran / Tagihan"
-            placeholder={watchKind === 'RUTIN' ? 'Contoh: Internet Fiber Biznet' : 'Contoh: Makan Siang'}
+            placeholder={
+              watchKind === 'RUTIN' ? 'Contoh: Internet Fiber Biznet' : 'Contoh: Makan Siang'
+            }
             error={form.formState.errors.title?.message}
             {...form.register('title')}
           />
@@ -482,14 +655,26 @@ export function ExpensesPage() {
             />
             <WalletSelector
               label={watchKind === 'RUTIN' ? 'Dompet Rencana Pembayaran' : 'Dompet Pembayaran'}
+              includeInactive={Boolean(editing)}
+              error={form.formState.errors.walletId?.message}
               {...form.register('walletId')}
             />
           </div>
 
           {watchKind === 'RUTIN' ? (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <Input label="Tanggal Catat" type="date" {...form.register('date')} />
-              <Input label="Tanggal Jatuh Tempo" type="date" {...form.register('dueDate')} />
+              <Input
+                label="Tanggal Catat"
+                type="date"
+                error={form.formState.errors.date?.message}
+                {...form.register('date')}
+              />
+              <Input
+                label="Tanggal Jatuh Tempo"
+                type="date"
+                error={form.formState.errors.dueDate?.message}
+                {...form.register('dueDate')}
+              />
               <Select
                 label="Periode"
                 options={[
@@ -519,22 +704,26 @@ export function ExpensesPage() {
         title="Konfirmasi Pembayaran Tagihan"
         subtitle={payTarget ? `Tagihan: ${payTarget.title}` : undefined}
         size="sm"
-        onClose={() => setPayTarget(null)}
+        onClose={() => {
+          if (!submitting) setPayTarget(null);
+        }}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setPayTarget(null)}>
+            <Button
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setPayTarget(null)}
+            >
               Batal
             </Button>
             <Button
               variant="primary"
+              disabled={submitting}
               onClick={() => {
-                if (payTarget) {
-                  markRecurringPaid(payTarget.id, payWalletId);
-                }
-                setPayTarget(null);
+                void handleConfirmPayRecurring();
               }}
             >
-              Konfirmasi & Bayar
+              {submitting ? 'Memproses...' : 'Konfirmasi & Bayar'}
             </Button>
           </>
         }
@@ -552,8 +741,14 @@ export function ExpensesPage() {
               value={payWalletId}
               onChange={(e) => setPayWalletId(e.target.value)}
             />
+            <Input
+              label="Tanggal Pembayaran"
+              type="date"
+              value={payDate}
+              onChange={(e) => setPayDate(e.target.value)}
+            />
             <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
-              Setelah dibayar, tagihan ini ditandai <strong>Lunas</strong>, saldo dompet berkurang, dan jadwal periode berikutnya dibuat otomatis.
+              Setelah dibayar ke MySQL, riwayat pembayaran dicatat sebagai <strong>Lunas</strong>, saldo dompet berkurang, dan jadwal periode berikutnya dibuat otomatis.
             </p>
           </div>
         ) : null}
@@ -561,18 +756,21 @@ export function ExpensesPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Hapus Data Pengeluaran?"
+        title="Batalkan & Hapus Pengeluaran?"
         message={
           deleteTarget
-            ? `Catatan "${deleteTarget.title}" senilai ${formatRupiah(deleteTarget.amount)} akan dihapus dari daftar simulasi.`
+            ? deleteTarget.recordSource === 'RECURRING_SCHEDULE'
+              ? `Jadwal tagihan rutin "${deleteTarget.title}" akan dihapus/dinonaktifkan dari MySQL tanpa mengubah histori pembayaran yang sudah terjadi.`
+              : `Catatan "${deleteTarget.title}" senilai ${formatRupiah(deleteTarget.amount)} akan dibatalkan melalui transaksi pembalik (reversal) di MySQL dan saldo dompet ${getWalletName(deleteTarget.walletId)} dikembalikan.`
             : ''
         }
-        confirmLabel="Ya, Hapus"
+        confirmLabel={submitting ? 'Memproses...' : 'Ya, Hapus'}
         onConfirm={() => {
-          if (deleteTarget) deleteExpense(deleteTarget.id);
-          setDeleteTarget(null);
+          void handleConfirmDelete();
         }}
-        onCancel={() => setDeleteTarget(null)}
+        onCancel={() => {
+          if (!submitting) setDeleteTarget(null);
+        }}
       />
     </div>
   );

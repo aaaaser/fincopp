@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
-import { requirePrisma } from '../config/database';
+import { withPrismaOrMock } from '../config/database';
+import { inMemoryDb } from '../mock/inMemoryDb';
 import {
   addSavingsContributionTx,
   archiveOrDeleteSavingsGoalTx,
@@ -33,10 +34,13 @@ export async function listSavingsGoalsController(
 ): Promise<void> {
   try {
     const query = listSavingsGoalsQuerySchema.parse(req.query);
-    const prisma = requirePrisma();
-    const goals = await listSavingsGoalsData(prisma, {
-      includeArchived: query.includeArchived,
-    });
+    const goals = await withPrismaOrMock(
+      (prisma) =>
+        listSavingsGoalsData(prisma, {
+          includeArchived: query.includeArchived,
+        }),
+      () => inMemoryDb.listSavingsGoals(query.includeArchived)
+    );
     res.status(200).json({
       success: true,
       data: { goals },
@@ -53,8 +57,10 @@ export async function getSavingsGoalDetailController(
 ): Promise<void> {
   try {
     const { id } = idParamSchema.parse(req.params);
-    const prisma = requirePrisma();
-    const goal = await getSavingsGoalDetail(prisma, id);
+    const goal = await withPrismaOrMock(
+      (prisma) => getSavingsGoalDetail(prisma, id),
+      () => inMemoryDb.getSavingsGoalDetail(id)
+    );
     res.status(200).json({
       success: true,
       data: { goal },
@@ -71,21 +77,22 @@ export async function createSavingsGoalController(
 ): Promise<void> {
   try {
     const body = createSavingsGoalSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const goal = await prisma.$transaction((tx) =>
-      createSavingsGoalTx(tx, {
-        name: body.name,
-        imageUrl: body.imageUrl,
-        category: body.category,
-        description: body.description,
-        targetAmount: body.targetAmount,
-        startDate: new Date(body.startDate),
-        targetDate: body.targetDate ? new Date(body.targetDate) : null,
-        priority: body.priority,
-        notes: body.notes,
-        status: body.status,
-        linkedWalletIds: body.linkedWalletIds,
-      })
+    const input = {
+      name: body.name,
+      imageUrl: body.imageUrl,
+      category: body.category,
+      description: body.description,
+      targetAmount: body.targetAmount,
+      startDate: new Date(body.startDate),
+      targetDate: body.targetDate ? new Date(body.targetDate) : null,
+      priority: body.priority,
+      notes: body.notes,
+      status: body.status,
+      linkedWalletIds: body.linkedWalletIds,
+    };
+    const goal = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => createSavingsGoalTx(tx, input)),
+      () => inMemoryDb.createSavingsGoal(input)
     );
     res.status(201).json({
       success: true,
@@ -104,26 +111,28 @@ export async function updateSavingsGoalController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = updateSavingsGoalSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const goal = await prisma.$transaction((tx) =>
-      updateSavingsGoalTx(tx, id, {
-        name: body.name,
-        imageUrl: body.imageUrl,
-        category: body.category,
-        description: body.description,
-        targetAmount: body.targetAmount,
-        startDate: body.startDate ? new Date(body.startDate) : undefined,
-        targetDate:
-          body.targetDate === undefined
-            ? undefined
-            : body.targetDate
-              ? new Date(body.targetDate)
-              : null,
-        priority: body.priority,
-        notes: body.notes,
-        status: body.status,
-        linkedWalletIds: body.linkedWalletIds,
-      })
+    const mapped = {
+      name: body.name,
+      imageUrl: body.imageUrl,
+      category: body.category,
+      description: body.description,
+      targetAmount: body.targetAmount,
+      startDate: body.startDate ? new Date(body.startDate) : undefined,
+      targetDate:
+        body.targetDate === undefined
+          ? undefined
+          : body.targetDate
+            ? new Date(body.targetDate)
+            : null,
+      priority: body.priority,
+      notes: body.notes,
+      status: body.status,
+      linkedWalletIds: body.linkedWalletIds,
+    };
+
+    const goal = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => updateSavingsGoalTx(tx, id, mapped)),
+      () => inMemoryDb.updateSavingsGoal(id, mapped)
     );
     res.status(200).json({
       success: true,
@@ -142,9 +151,9 @@ export async function updateSavingsGoalStatusController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = updateSavingsGoalStatusSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const goal = await prisma.$transaction((tx) =>
-      updateSavingsGoalStatusTx(tx, id, body.status)
+    const goal = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => updateSavingsGoalStatusTx(tx, id, body.status)),
+      () => inMemoryDb.updateSavingsGoalStatus(id, body.status)
     );
     res.status(200).json({
       success: true,
@@ -163,15 +172,16 @@ export async function addSavingsContributionController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = contributionBodySchema.parse(req.body);
-    const prisma = requirePrisma();
-    const contribution = await prisma.$transaction((tx) =>
-      addSavingsContributionTx(tx, {
-        goalId: id,
-        walletId: body.walletId,
-        amount: body.amount,
-        contributionDate: new Date(body.contributionDate),
-        note: body.note ?? undefined,
-      })
+    const input = {
+      goalId: id,
+      walletId: body.walletId,
+      amount: body.amount,
+      contributionDate: new Date(body.contributionDate),
+      note: body.note ?? undefined,
+    };
+    const contribution = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => addSavingsContributionTx(tx, input)),
+      () => inMemoryDb.addSavingsContribution(input)
     );
     res.status(201).json({
       success: true,
@@ -190,14 +200,15 @@ export async function editSavingsContributionController(
   try {
     const { contributionId } = contributionIdParamSchema.parse(req.params);
     const body = contributionBodySchema.parse(req.body);
-    const prisma = requirePrisma();
-    const contribution = await prisma.$transaction((tx) =>
-      editSavingsContributionTx(tx, contributionId, {
-        walletId: body.walletId,
-        amount: body.amount,
-        contributionDate: new Date(body.contributionDate),
-        note: body.note ?? undefined,
-      })
+    const input = {
+      walletId: body.walletId,
+      amount: body.amount,
+      contributionDate: new Date(body.contributionDate),
+      note: body.note ?? undefined,
+    };
+    const contribution = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => editSavingsContributionTx(tx, contributionId, input)),
+      () => inMemoryDb.editSavingsContribution(contributionId, input)
     );
     res.status(200).json({
       success: true,
@@ -215,9 +226,9 @@ export async function cancelSavingsContributionController(
 ): Promise<void> {
   try {
     const { contributionId } = contributionIdParamSchema.parse(req.params);
-    const prisma = requirePrisma();
-    const contribution = await prisma.$transaction((tx) =>
-      cancelSavingsContributionTx(tx, contributionId)
+    const contribution = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => cancelSavingsContributionTx(tx, contributionId)),
+      () => inMemoryDb.cancelSavingsContribution(contributionId)
     );
     res.status(200).json({
       success: true,
@@ -236,26 +247,40 @@ export async function purchaseSavingsGoalController(
   try {
     const { id } = idParamSchema.parse(req.params);
     const body = purchaseGoalSchema.parse(req.body);
-    const prisma = requirePrisma();
-    const result = await prisma.$transaction((tx) =>
-      markSavingsGoalPurchasedTx(tx, {
-        goalId: id,
-        title: body.title,
-        expenseCategoryId: body.expenseCategoryId,
-        purchaseDate: new Date(body.purchaseDate),
-        actualAmount: body.actualAmount,
-        paymentMode: body.paymentMode,
-        singleWalletId: body.singleWalletId,
-        topUpWalletId: body.topUpWalletId,
-        notes: body.notes ?? undefined,
-      })
+    const data = await withPrismaOrMock(
+      async (prisma) => {
+        const result = await prisma.$transaction((tx) =>
+          markSavingsGoalPurchasedTx(tx, {
+            goalId: id,
+            title: body.title,
+            expenseCategoryId: body.expenseCategoryId,
+            purchaseDate: new Date(body.purchaseDate),
+            actualAmount: body.actualAmount,
+            paymentMode: body.paymentMode,
+            singleWalletId: body.singleWalletId,
+            topUpWalletId: body.topUpWalletId,
+            notes: body.notes ?? undefined,
+          })
+        );
+        return {
+          goal: result.goal,
+          releasedSurplus: centsToDecimalString(result.releasedSurplusCents),
+        };
+      },
+      () =>
+        inMemoryDb.purchaseSavingsGoal({
+          goalId: id,
+          title: body.title,
+          purchaseDate: new Date(body.purchaseDate),
+          actualAmount: body.actualAmount,
+          paymentMode: body.paymentMode,
+          singleWalletId: body.singleWalletId,
+          topUpWalletId: body.topUpWalletId,
+        })
     );
     res.status(200).json({
       success: true,
-      data: {
-        goal: result.goal,
-        releasedSurplus: centsToDecimalString(result.releasedSurplusCents),
-      },
+      data,
     });
   } catch (error) {
     next(error);
@@ -276,23 +301,39 @@ export async function deleteSavingsGoalController(
           ? req.query.reason
           : '';
     const { reason } = deleteReasonBodySchema.parse({ reason: rawReason });
-    const prisma = requirePrisma();
 
-    const result = await prisma.$transaction((tx) =>
-      archiveOrDeleteSavingsGoalTx(tx, { goalId: id, reason })
+    const data = await withPrismaOrMock(
+      async (prisma) => {
+        const result = await prisma.$transaction((tx) =>
+          archiveOrDeleteSavingsGoalTx(tx, { goalId: id, reason })
+        );
+        return {
+          mode: result.mode,
+          deletedId: id,
+          releasedAmount: centsToDecimalString(result.releasedCents),
+          message:
+            result.mode === 'PERMANENT_DELETE'
+              ? 'Target tabungan dihapus permanen dari database.'
+              : 'Target tabungan diarsipkan dan alokasi dana aktif telah dilepaskan.',
+        };
+      },
+      () => {
+        const result = inMemoryDb.deleteOrArchiveSavingsGoal(id, reason);
+        return {
+          mode: result.mode,
+          deletedId: id,
+          releasedAmount: result.releasedAmount,
+          message:
+            result.mode === 'PERMANENT_DELETE'
+              ? 'Target tabungan dihapus permanen.'
+              : 'Target tabungan diarsipkan dan alokasi dana aktif telah dilepaskan.',
+        };
+      }
     );
 
     res.status(200).json({
       success: true,
-      data: {
-        mode: result.mode,
-        deletedId: id,
-        releasedAmount: centsToDecimalString(result.releasedCents),
-        message:
-          result.mode === 'PERMANENT_DELETE'
-            ? 'Target tabungan dihapus permanen dari database.'
-            : 'Target tabungan diarsipkan dan alokasi dana aktif telah dilepaskan.',
-      },
+      data,
     });
   } catch (error) {
     next(error);
@@ -306,9 +347,9 @@ export async function restoreSavingsGoalController(
 ): Promise<void> {
   try {
     const { id } = idParamSchema.parse(req.params);
-    const prisma = requirePrisma();
-    const restored = await prisma.$transaction((tx) =>
-      restoreSavingsGoalTx(tx, { goalId: id })
+    const restored = await withPrismaOrMock(
+      (prisma) => prisma.$transaction((tx) => restoreSavingsGoalTx(tx, { goalId: id })),
+      () => inMemoryDb.restoreSavingsGoal(id)
     );
     res.status(200).json({
       success: true,
