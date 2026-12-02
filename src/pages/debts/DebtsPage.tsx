@@ -166,6 +166,7 @@ export function DebtsPage() {
     if (param === 'utang-berjalan') setActiveTab('UTANG_BERJALAN');
     else if (param === 'piutang') setActiveTab('PIUTANG');
     else if (param === 'arsip') setActiveTab('ARSIP');
+    else setActiveTab('UTANG');
   }, [searchParams]);
 
   const selectTab = (tab: DebtPageTab) => {
