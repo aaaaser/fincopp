@@ -17,21 +17,30 @@ import { FormModal } from './FormModal';
 import { WalletSelector } from './WalletSelector';
 
 const quickIncomeSchema = z.object({
-  date: z.string().min(1, 'Tanggal wajib diisi'),
-  title: z.string().min(2, 'Nama pemasukan minimal 2 karakter'),
-  category: z.string().min(1),
-  source: z.string().min(2, 'Sumber pemasukan wajib diisi'),
-  amount: z.coerce.number().positive('Nominal harus lebih dari 0'),
-  walletId: z.string().min(1),
+  date: z.string({ error: 'Tanggal wajib diisi' }).trim().min(1, 'Tanggal wajib diisi'),
+  title: z
+    .string({ error: 'Nama pemasukan wajib diisi' })
+    .trim()
+    .min(2, 'Nama pemasukan minimal 2 karakter'),
+  category: z.string({ error: 'Kategori wajib dipilih' }).trim().min(1, 'Kategori wajib dipilih'),
+  source: z
+    .string({ error: 'Sumber pemasukan wajib diisi' })
+    .trim()
+    .min(2, 'Sumber pemasukan minimal 2 karakter'),
+  amount: z.coerce.number({ error: 'Nominal wajib diisi' }).positive('Nominal harus lebih dari 0'),
+  walletId: z.string({ error: 'Pilih dompet tujuan' }).trim().min(1, 'Pilih dompet tujuan'),
   notes: z.string().optional(),
 });
 
 const quickExpenseSchema = z.object({
-  date: z.string().min(1, 'Tanggal wajib diisi'),
-  title: z.string().min(2, 'Nama pengeluaran minimal 2 karakter'),
-  category: z.string().min(1),
-  amount: z.coerce.number().positive('Nominal harus lebih dari 0'),
-  walletId: z.string().min(1),
+  date: z.string({ error: 'Tanggal wajib diisi' }).trim().min(1, 'Tanggal wajib diisi'),
+  title: z
+    .string({ error: 'Nama pengeluaran wajib diisi' })
+    .trim()
+    .min(2, 'Nama pengeluaran minimal 2 karakter'),
+  category: z.string({ error: 'Kategori wajib dipilih' }).trim().min(1, 'Kategori wajib dipilih'),
+  amount: z.coerce.number({ error: 'Nominal wajib diisi' }).positive('Nominal harus lebih dari 0'),
+  walletId: z.string({ error: 'Pilih dompet pembayaran' }).trim().min(1, 'Pilih dompet pembayaran'),
   notes: z.string().optional(),
 });
 
@@ -268,7 +277,14 @@ export function QuickAddModal() {
       amount: 0,
       note: '',
     });
-  }, [quickAddType, defaultWalletId, secondWalletId, defaultGoalId]);
+  }, [
+    quickAddType,
+    defaultWalletId,
+    secondWalletId,
+    defaultGoalId,
+    defaultIncomeCat,
+    defaultExpenseCat,
+  ]);
 
   const donationAmountWatch = Number(donationForm.watch('amount') || 0);
   const previewMatch =
@@ -330,13 +346,13 @@ export function QuickAddModal() {
                   try {
                     const ok = await addIncome({
                       date: data.date,
-                      title: data.title,
+                      title: data.title.trim(),
                       category: data.category as IncomeCategory,
-                      categoryId: matchedCat?.id,
-                      source: data.source,
+                      categoryId: matchedCat?.id || undefined,
+                      source: data.source.trim(),
                       amount: Number(data.amount),
                       walletId: data.walletId,
-                      notes: data.notes,
+                      notes: data.notes?.trim() || undefined,
                       idempotencyKey,
                     });
                     if (ok) setQuickAddType(null);
@@ -353,14 +369,14 @@ export function QuickAddModal() {
                   try {
                     const ok = await addExpense({
                       date: data.date,
-                      title: data.title,
+                      title: data.title.trim(),
                       kind: 'TIDAK_RUTIN',
                       category: data.category as NonRecurringCategory,
-                      categoryId: matchedCat?.id,
+                      categoryId: matchedCat?.id || undefined,
                       amount: Number(data.amount),
                       status: 'LUNAS',
                       walletId: data.walletId,
-                      notes: data.notes,
+                      notes: data.notes?.trim() || undefined,
                       idempotencyKey,
                     });
                     if (ok) setQuickAddType(null);
@@ -446,6 +462,7 @@ export function QuickAddModal() {
             <Select
               label="Kategori"
               options={incomeCategoryOptions.map((c) => ({ value: c.name, label: c.name }))}
+              error={incomeForm.formState.errors.category?.message}
               {...incomeForm.register('category')}
             />
           </div>
@@ -473,6 +490,7 @@ export function QuickAddModal() {
               {...incomeForm.register('walletId')}
             />
           </div>
+          <Input label="Catatan" placeholder="Opsional" {...incomeForm.register('notes')} />
         </form>
       ) : null}
 
@@ -488,6 +506,7 @@ export function QuickAddModal() {
             <Select
               label="Kategori"
               options={expenseCategoryOptions.map((c) => ({ value: c.name, label: c.name }))}
+              error={expenseForm.formState.errors.category?.message}
               {...expenseForm.register('category')}
             />
           </div>
@@ -509,6 +528,7 @@ export function QuickAddModal() {
               {...expenseForm.register('walletId')}
             />
           </div>
+          <Input label="Catatan" placeholder="Opsional" {...expenseForm.register('notes')} />
         </form>
       ) : null}
 

@@ -1,6 +1,6 @@
 import { RecurringPeriod } from '@prisma/client';
 import { z } from 'zod';
-import { isoDateSchema, moneyDecimalSchema } from './common.validator';
+import { isoDateSchema, moneyDecimalSchema, requiredString } from './common.validator';
 
 export const listExpensesQuerySchema = z.object({
   kind: z.enum(['ALL', 'TIDAK_RUTIN', 'RUTIN']).optional().default('ALL'),
@@ -19,10 +19,16 @@ export const listExpensesQuerySchema = z.object({
 export const createExpenseSchema = z
   .object({
     transactionDate: isoDateSchema,
-    title: z.string().trim().min(2, 'Nama pengeluaran minimal 2 karakter.').max(150),
+    title: requiredString('Nama pengeluaran')
+      .trim()
+      .min(2, 'Nama pengeluaran minimal 2 karakter.')
+      .max(150),
     categoryId: z.coerce.number().int().positive().optional(),
     categoryName: z.string().trim().min(1).max(80).optional(),
-    walletId: z.coerce.number().int().positive('Dompet sumber wajib dipilih.'),
+    walletId: z.coerce
+      .number({ error: 'Dompet sumber wajib dipilih.' })
+      .int()
+      .positive('Dompet sumber wajib dipilih.'),
     amount: moneyDecimalSchema,
     notes: z.string().trim().max(2000).optional().nullable(),
     idempotencyKey: z.string().trim().max(128).optional().nullable(),
@@ -35,10 +41,18 @@ export const createExpenseSchema = z
 export const updateExpenseSchema = z
   .object({
     transactionDate: isoDateSchema.optional(),
-    title: z.string().trim().min(2, 'Nama pengeluaran minimal 2 karakter.').max(150).optional(),
+    title: requiredString('Nama pengeluaran')
+      .trim()
+      .min(2, 'Nama pengeluaran minimal 2 karakter.')
+      .max(150)
+      .optional(),
     categoryId: z.coerce.number().int().positive().optional(),
     categoryName: z.string().trim().min(1).max(80).optional(),
-    walletId: z.coerce.number().int().positive('Dompet sumber wajib dipilih.').optional(),
+    walletId: z.coerce
+      .number({ error: 'Dompet sumber wajib dipilih.' })
+      .int()
+      .positive('Dompet sumber wajib dipilih.')
+      .optional(),
     amount: moneyDecimalSchema.optional(),
     notes: z.string().trim().max(2000).optional().nullable(),
   })
@@ -48,10 +62,16 @@ export const updateExpenseSchema = z
 
 export const createRecurringExpenseSchema = z
   .object({
-    title: z.string().trim().min(2, 'Nama tagihan minimal 2 karakter.').max(150),
+    title: requiredString('Nama tagihan')
+      .trim()
+      .min(2, 'Nama tagihan minimal 2 karakter.')
+      .max(150),
     categoryId: z.coerce.number().int().positive().optional(),
     categoryName: z.string().trim().min(1).max(80).optional(),
-    defaultWalletId: z.coerce.number().int().positive('Dompet rencana pembayaran wajib dipilih.'),
+    defaultWalletId: z.coerce
+      .number({ error: 'Dompet rencana pembayaran wajib dipilih.' })
+      .int()
+      .positive('Dompet rencana pembayaran wajib dipilih.'),
     amount: moneyDecimalSchema,
     startDate: isoDateSchema,
     nextDueDate: isoDateSchema,
@@ -66,10 +86,18 @@ export const createRecurringExpenseSchema = z
 
 export const updateRecurringExpenseSchema = z
   .object({
-    title: z.string().trim().min(2, 'Nama tagihan minimal 2 karakter.').max(150).optional(),
+    title: requiredString('Nama tagihan')
+      .trim()
+      .min(2, 'Nama tagihan minimal 2 karakter.')
+      .max(150)
+      .optional(),
     categoryId: z.coerce.number().int().positive().optional(),
     categoryName: z.string().trim().min(1).max(80).optional(),
-    defaultWalletId: z.coerce.number().int().positive('Dompet rencana pembayaran wajib dipilih.').optional(),
+    defaultWalletId: z.coerce
+      .number({ error: 'Dompet rencana pembayaran wajib dipilih.' })
+      .int()
+      .positive('Dompet rencana pembayaran wajib dipilih.')
+      .optional(),
     amount: moneyDecimalSchema.optional(),
     startDate: isoDateSchema.optional(),
     nextDueDate: isoDateSchema.optional(),

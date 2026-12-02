@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { ZodError } from 'zod';
 import { requirePrisma } from '../config/database';
 import {
   createIncomeTx,
@@ -19,6 +20,29 @@ function extractIdempotencyKey(req: Request, bodyKey?: string | null): string | 
   const headerKey = req.header('idempotency-key')?.trim();
   if (headerKey) return headerKey;
   return bodyKey?.trim() || undefined;
+}
+
+function logIncomeValidationDebug(action: 'create' | 'update', req: Request, err: unknown): void {
+  if (!(err instanceof ZodError)) return;
+  const rawBody =
+    req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? (req.body as Record<string, unknown>)
+      : null;
+  const presentFields = rawBody ? Object.keys(rawBody) : [];
+  const undefinedFields = rawBody
+    ? Object.entries(rawBody)
+        .filter(([, val]) => val === undefined)
+        .map(([key]) => key)
+    : [];
+  const invalidPaths = err.issues.map((issue) => issue.path.join('.') || '(root)');
+  console.warn('[FINCOP][income-debug] Validasi payload gagal:', {
+    action,
+    contentType: req.header('content-type') ?? '(none)',
+    hasBodyObject: Boolean(rawBody),
+    presentFields,
+    undefinedFields,
+    invalidPaths,
+  });
 }
 
 export async function listIncomesController(
@@ -69,6 +93,7 @@ export async function createIncomeController(
       data: { income },
     });
   } catch (error) {
+    logIncomeValidationDebug('create', req, error);
     next(error);
   }
 }
@@ -104,6 +129,7 @@ export async function updateIncomeController(
       data: { income },
     });
   } catch (error) {
+    logIncomeValidationDebug('update', req, error);
     next(error);
   }
 }

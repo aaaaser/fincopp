@@ -30,22 +30,71 @@ import type {
 } from '../types/finance';
 import type { LedgerSummaryData, SystemHealthData } from '../types/system';
 
+interface ApiValidationDetail {
+  path?: string;
+  message?: string;
+}
+
 interface ApiResponse<T> {
   success: boolean;
   data?: T;
   error?: {
     code: string;
     message: string;
+    details?: ApiValidationDetail[];
   };
 }
 
+export class ApiClientError extends Error {
+  public readonly code: string;
+  public readonly status: number;
+  public readonly details?: ApiValidationDetail[];
+
+  constructor(
+    message: string,
+    options: { code: string; status: number; details?: ApiValidationDetail[] }
+  ) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.code = options.code;
+    this.status = options.status;
+    this.details = options.details;
+  }
+}
+
+function formatApiErrorMessage(
+  error: ApiResponse<unknown>['error'],
+  status: number
+): string {
+  const baseMessage = error?.message ?? `Permintaan gagal (${status}).`;
+  const details = error?.details;
+  if (!Array.isArray(details) || details.length === 0) {
+    return baseMessage;
+  }
+
+  const formatted = details
+    .filter((d) => d && d.message)
+    .map((d) => (d.path ? `[${d.path}] ${d.message}` : String(d.message)));
+
+  if (formatted.length === 0) {
+    return baseMessage;
+  }
+  if (formatted.length === 1 && !details[0]?.path) {
+    return formatted[0];
+  }
+  return formatted.join(' | ');
+}
+
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const { headers: initHeaders, ...restInit } = init ?? {};
+  const mergedHeaders = new Headers(initHeaders);
+  if (!mergedHeaders.has('Content-Type')) {
+    mergedHeaders.set('Content-Type', 'application/json');
+  }
+
   const response = await fetch(path, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-    ...init,
+    ...restInit,
+    headers: mergedHeaders,
   });
 
   const rawText = await response.text();
@@ -53,15 +102,20 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   try {
     payload = JSON.parse(rawText) as ApiResponse<T>;
   } catch {
-    throw new Error(
+    throw new ApiClientError(
       response.ok
         ? 'Respons server tidak valid (bukan JSON).'
-        : `Permintaan gagal (${response.status}): server mengembalikan respons non-JSON.`
+        : `Permintaan gagal (${response.status}): server mengembalikan respons non-JSON.`,
+      { code: 'INVALID_JSON_RESPONSE', status: response.status }
     );
   }
 
   if (!response.ok || !payload.success || payload.data === undefined) {
-    throw new Error(payload.error?.message ?? `Permintaan gagal (${response.status}).`);
+    throw new ApiClientError(formatApiErrorMessage(payload.error, response.status), {
+      code: payload.error?.code ?? 'HTTP_ERROR',
+      status: response.status,
+      details: payload.error?.details,
+    });
   }
   return payload.data;
 }
@@ -1258,8 +1312,8 @@ export async function createIncomeApi(payload: {
       walletId: Number(payload.walletId),
       amount: payload.amount,
       source: payload.source,
-      notes: payload.notes || null,
-      idempotencyKey: payload.idempotencyKey || null,
+      notes: payload.notes?.trim() || null,
+      idempotencyKey: payload.idempotencyKey?.trim() || null,
     }),
   });
   return String(res.income.id);
@@ -1290,7 +1344,7 @@ export async function updateIncomeApi(
       ...(payload.walletId !== undefined ? { walletId: Number(payload.walletId) } : {}),
       ...(payload.amount !== undefined ? { amount: payload.amount } : {}),
       ...(payload.source !== undefined ? { source: payload.source } : {}),
-      ...(payload.notes !== undefined ? { notes: payload.notes || null } : {}),
+      ...(payload.notes !== undefined ? { notes: payload.notes?.trim() || null } : {}),
     }),
   });
 }

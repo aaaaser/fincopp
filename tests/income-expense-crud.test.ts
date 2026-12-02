@@ -32,6 +32,7 @@ import {
 import { reconcileWalletBalanceTx } from '../server/services/ledger.service';
 import { centsToDecimalString, decimalToCents } from '../server/utils/decimal';
 import { clearIdempotencyStore, runWithIdempotency } from '../server/utils/idempotency';
+import { ApiClientError, apiRequest } from '../src/services/apiClient';
 
 async function withExpressServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
   const app = createExpressApp();
@@ -791,4 +792,92 @@ test('HTTP API /api/incomes & /api/expenses: validasi Zod 422 dan error 503 DATA
     assert.equal(expJson.success, false);
     assert.equal(expJson.error.code, 'DATABASE_UNAVAILABLE');
   });
+});
+
+test('Regresi Bug "expected string, received undefined": apiRequest pertahankan Content-Type saat Idempotency-Key dikirim, field opsional kosong, nominal desimal & beda dompet', async () => {
+  await withExpressServer(async (baseUrl) => {
+    // 1. Panggil apiRequest dengan Idempotency-Key (sebelumnya menimpa Content-Type sehingga req.body kosong -> 422 undefined)
+    await assert.rejects(
+      () =>
+        apiRequest(`${baseUrl}/api/incomes`, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': 'regression-income-key-1' },
+          body: JSON.stringify({
+            transactionDate: '2026-12-01',
+            title: 'Pembayaran Proyek Desimal',
+            categoryName: 'Freelance',
+            walletId: 2,
+            amount: 150250.75,
+            source: 'Klien Bandung',
+            notes: null,
+          }),
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiClientError);
+        // Harus lolos validasi Zod dan hanya berhenti di 503 DATABASE_UNAVAILABLE (bukan 422 expected string received undefined!)
+        assert.equal(err.status, 503);
+        assert.equal(err.code, 'DATABASE_UNAVAILABLE');
+        return true;
+      }
+    );
+
+    // 2. Panggil apiRequest dengan headers: undefined
+    await assert.rejects(
+      () =>
+        apiRequest(`${baseUrl}/api/incomes`, {
+          method: 'POST',
+          headers: undefined,
+          body: JSON.stringify({
+            transactionDate: '2026-12-01',
+            title: 'Gaji Tanpa Catatan',
+            categoryName: 'Gaji',
+            walletId: 1,
+            amount: 2500000,
+            source: 'Kantor Pusat',
+          }),
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiClientError);
+        assert.equal(err.status, 503);
+        return true;
+      }
+    );
+
+    // 3. Field wajib yang benar-benar kosong harus memberi pesan Bahasa Indonesia spesifik (bukan "Invalid input: expected string, received undefined")
+    await assert.rejects(
+      () =>
+        apiRequest(`${baseUrl}/api/incomes`, {
+          method: 'POST',
+          body: JSON.stringify({
+            title: 'Tanpa Tanggal & Sumber',
+            categoryName: 'Gaji',
+            walletId: 1,
+            amount: 100000,
+          }),
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiClientError);
+        assert.equal(err.status, 422);
+        assert.match(err.message, /Tanggal transaksi wajib diisi/);
+        assert.match(err.message, /Sumber pemasukan wajib diisi/);
+        assert.doesNotMatch(err.message, /expected string, received undefined/);
+        return true;
+      }
+    );
+  });
+
+  // 4. Uji service dengan field opsional kosong (notes undefined), nominal desimal, dan dompet berbeda
+  const db = createStatefulPrismaFinanceMock();
+  const incOptional = await createIncomeTx(db.tx, {
+    transactionDate: '2026-12-01',
+    title: 'Komisi Penjualan',
+    categoryName: 'Freelance',
+    walletId: 2,
+    amount: 150250.75,
+    source: 'Marketplace',
+  });
+  assert.equal(incOptional.notes, null);
+  assert.equal(incOptional.amount, '150250.75');
+  assert.equal(db.wallets[1].currentBalance, '650250.75');
+  assert.equal(await reconcileWalletBalanceTx(db.tx, 2), '650250.75');
 });

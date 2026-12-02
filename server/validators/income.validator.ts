@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isoDateSchema, moneyDecimalSchema } from './common.validator';
+import { isoDateSchema, moneyDecimalSchema, requiredString } from './common.validator';
 
 export const listIncomesQuerySchema = z.object({
   search: z.string().trim().max(150).optional(),
@@ -16,12 +16,21 @@ export const listIncomesQuerySchema = z.object({
 export const createIncomeSchema = z
   .object({
     transactionDate: isoDateSchema,
-    title: z.string().trim().min(2, 'Nama pemasukan minimal 2 karakter.').max(150),
+    title: requiredString('Nama pemasukan')
+      .trim()
+      .min(2, 'Nama pemasukan minimal 2 karakter.')
+      .max(150),
     categoryId: z.coerce.number().int().positive().optional(),
     categoryName: z.string().trim().min(1).max(80).optional(),
-    walletId: z.coerce.number().int().positive('Dompet tujuan wajib dipilih.'),
+    walletId: z.coerce
+      .number({ error: 'Dompet tujuan wajib dipilih.' })
+      .int()
+      .positive('Dompet tujuan wajib dipilih.'),
     amount: moneyDecimalSchema,
-    source: z.string().trim().min(2, 'Sumber pemasukan minimal 2 karakter.').max(120),
+    source: requiredString('Sumber pemasukan')
+      .trim()
+      .min(2, 'Sumber pemasukan minimal 2 karakter.')
+      .max(120),
     notes: z.string().trim().max(2000).optional().nullable(),
     idempotencyKey: z.string().trim().max(128).optional().nullable(),
   })
@@ -33,12 +42,24 @@ export const createIncomeSchema = z
 export const updateIncomeSchema = z
   .object({
     transactionDate: isoDateSchema.optional(),
-    title: z.string().trim().min(2, 'Nama pemasukan minimal 2 karakter.').max(150).optional(),
+    title: requiredString('Nama pemasukan')
+      .trim()
+      .min(2, 'Nama pemasukan minimal 2 karakter.')
+      .max(150)
+      .optional(),
     categoryId: z.coerce.number().int().positive().optional(),
     categoryName: z.string().trim().min(1).max(80).optional(),
-    walletId: z.coerce.number().int().positive('Dompet tujuan wajib dipilih.').optional(),
+    walletId: z.coerce
+      .number({ error: 'Dompet tujuan wajib dipilih.' })
+      .int()
+      .positive('Dompet tujuan wajib dipilih.')
+      .optional(),
     amount: moneyDecimalSchema.optional(),
-    source: z.string().trim().min(2, 'Sumber pemasukan minimal 2 karakter.').max(120).optional(),
+    source: requiredString('Sumber pemasukan')
+      .trim()
+      .min(2, 'Sumber pemasukan minimal 2 karakter.')
+      .max(120)
+      .optional(),
     notes: z.string().trim().max(2000).optional().nullable(),
   })
   .refine((data) => Object.keys(data).length > 0, {

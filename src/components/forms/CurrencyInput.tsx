@@ -31,7 +31,7 @@ export function CurrencyInput({
         <input
           id={inputId}
           type="number"
-          step="1"
+          step="0.01"
           min="0"
           className={`h-9 w-full rounded-[2px] border bg-[#FFFFFF] pl-8 pr-3 font-mono text-[13px] text-[#252525] tabular-nums placeholder:text-[#787774]/70 focus:border-[#E87932] focus:outline-none dark:bg-[#191919] dark:text-[#E6E6E6] ${
             error ? 'border-[#D44C47]' : 'border-[#E9E9E7] dark:border-[#343434]'

@@ -37,12 +37,29 @@ const FALLBACK_INCOME_CATEGORY_NAMES = [
 ];
 
 const incomeSchema = z.object({
-  date: z.string().min(1, 'Tanggal wajib diisi'),
-  title: z.string().trim().min(2, 'Nama pemasukan minimal 2 karakter'),
-  category: z.string().min(1, 'Kategori wajib dipilih'),
-  source: z.string().trim().min(2, 'Sumber pemasukan wajib diisi'),
-  amount: z.coerce.number().positive('Nominal harus lebih dari 0'),
-  walletId: z.string().min(1, 'Pilih dompet tujuan'),
+  date: z
+    .string({ error: 'Tanggal transaksi wajib diisi' })
+    .trim()
+    .min(1, 'Tanggal wajib diisi'),
+  title: z
+    .string({ error: 'Nama pemasukan wajib diisi' })
+    .trim()
+    .min(2, 'Nama pemasukan minimal 2 karakter'),
+  category: z
+    .string({ error: 'Kategori wajib dipilih' })
+    .trim()
+    .min(1, 'Kategori wajib dipilih'),
+  source: z
+    .string({ error: 'Sumber pemasukan wajib diisi' })
+    .trim()
+    .min(2, 'Sumber pemasukan minimal 2 karakter'),
+  amount: z.coerce
+    .number({ error: 'Nominal wajib diisi' })
+    .positive('Nominal harus lebih dari 0'),
+  walletId: z
+    .string({ error: 'Pilih dompet tujuan' })
+    .trim()
+    .min(1, 'Pilih dompet tujuan'),
   notes: z.string().optional(),
 });
 
@@ -165,11 +182,11 @@ export function IncomePage() {
       date: data.date,
       title: data.title.trim(),
       category: data.category,
-      categoryId: matchedCat?.id,
+      categoryId: matchedCat?.id || undefined,
       source: data.source.trim(),
       amount: Number(data.amount),
       walletId: data.walletId,
-      notes: data.notes?.trim() || undefined,
+      notes: editing ? data.notes?.trim() ?? '' : data.notes?.trim() || undefined,
     };
 
     setSubmitting(true);
