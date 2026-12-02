@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { useFincopStore } from '../../hooks/useFincopStore';
@@ -92,6 +92,8 @@ export function QuickAddModal() {
     getGoalProgress,
   } = useFincopStore();
 
+  const [submitting, setSubmitting] = useState(false);
+
   const defaultWalletId = wallets.find((w) => w.isActive)?.id ?? wallets[0]?.id ?? '';
   const secondWalletId = wallets[1]?.id ?? defaultWalletId;
   const todayStr = '2026-11-18';
@@ -147,7 +149,7 @@ export function QuickAddModal() {
       nickname: '',
       platform: 'TikTok' as StreamPlatform,
       amount: 5000,
-      walletId: 'w-dana',
+      walletId: defaultWalletId,
       notes: '',
     },
   });
@@ -177,11 +179,48 @@ export function QuickAddModal() {
 
   useEffect(() => {
     if (!quickAddType) return;
-    incomeForm.reset();
-    expenseForm.reset();
-    transferForm.reset();
-    donationForm.reset();
-    debtForm.reset();
+    setSubmitting(false);
+    incomeForm.reset({
+      date: todayStr,
+      title: '',
+      category: 'Freelance',
+      source: '',
+      amount: 0,
+      walletId: defaultWalletId,
+      notes: '',
+    });
+    expenseForm.reset({
+      date: todayStr,
+      title: '',
+      category: 'Makanan',
+      amount: 0,
+      walletId: defaultWalletId,
+      notes: '',
+    });
+    transferForm.reset({
+      date: todayStr,
+      fromWalletId: defaultWalletId,
+      toWalletId: secondWalletId,
+      amount: 0,
+      fee: 0,
+      notes: '',
+    });
+    donationForm.reset({
+      date: todayStr,
+      nickname: '',
+      platform: 'TikTok',
+      amount: 5000,
+      walletId: defaultWalletId,
+      notes: '',
+    });
+    debtForm.reset({
+      kind: 'UTANG',
+      partyName: '',
+      initialAmount: 0,
+      loanDate: todayStr,
+      dueDate: '2026-11-30',
+      notes: '',
+    });
     savingsContributionForm.reset({
       goalId: defaultGoalId,
       walletId: defaultWalletId,
@@ -189,7 +228,7 @@ export function QuickAddModal() {
       amount: 0,
       note: '',
     });
-  }, [quickAddType]);
+  }, [quickAddType, defaultWalletId, secondWalletId, defaultGoalId]);
 
   const donationAmountWatch = Number(donationForm.watch('amount') || 0);
   const previewMatch =
@@ -221,15 +260,22 @@ export function QuickAddModal() {
     <FormModal
       open={Boolean(quickAddType)}
       title={titleMap[quickAddType]}
-      subtitle="Aksi simulasi ke state lokal aplikasi"
-      onClose={() => setQuickAddType(null)}
+      subtitle={
+        quickAddType === 'debt' || quickAddType === 'savings_contribution'
+          ? 'Disimpan secara permanen ke database MySQL'
+          : 'Aksi cepat FINCOP'
+      }
+      onClose={() => {
+        if (!submitting) setQuickAddType(null);
+      }}
       footer={
         <>
-          <Button variant="secondary" onClick={() => setQuickAddType(null)}>
+          <Button variant="secondary" disabled={submitting} onClick={() => setQuickAddType(null)}>
             Batal
           </Button>
           <Button
             variant="primary"
+            disabled={submitting}
             onClick={() => {
               if (quickAddType === 'income') {
                 void incomeForm.handleSubmit((data) => {
@@ -284,32 +330,42 @@ export function QuickAddModal() {
                   setQuickAddType(null);
                 })();
               } else if (quickAddType === 'debt') {
-                void debtForm.handleSubmit((data) => {
-                  addDebt({
-                    kind: data.kind,
-                    partyName: data.partyName,
-                    initialAmount: Number(data.initialAmount),
-                    loanDate: data.loanDate,
-                    dueDate: data.dueDate,
-                    notes: data.notes,
-                  });
-                  setQuickAddType(null);
+                void debtForm.handleSubmit(async (data) => {
+                  setSubmitting(true);
+                  try {
+                    const ok = await addDebt({
+                      kind: data.kind,
+                      partyName: data.partyName,
+                      initialAmount: Number(data.initialAmount),
+                      loanDate: data.loanDate,
+                      dueDate: data.dueDate,
+                      notes: data.notes,
+                    });
+                    if (ok) setQuickAddType(null);
+                  } finally {
+                    setSubmitting(false);
+                  }
                 })();
               } else if (quickAddType === 'savings_contribution') {
-                void savingsContributionForm.handleSubmit((data) => {
-                  const ok = addSavingsContribution({
-                    goalId: data.goalId,
-                    walletId: data.walletId,
-                    amount: Number(data.amount),
-                    contributionDate: data.contributionDate,
-                    note: data.note,
-                  });
-                  if (ok) setQuickAddType(null);
+                void savingsContributionForm.handleSubmit(async (data) => {
+                  setSubmitting(true);
+                  try {
+                    const ok = await addSavingsContribution({
+                      goalId: data.goalId,
+                      walletId: data.walletId,
+                      amount: Number(data.amount),
+                      contributionDate: data.contributionDate,
+                      note: data.note,
+                    });
+                    if (ok) setQuickAddType(null);
+                  } finally {
+                    setSubmitting(false);
+                  }
                 })();
               }
             }}
           >
-            Simpan
+            {submitting ? 'Menyimpan...' : 'Simpan'}
           </Button>
         </>
       }

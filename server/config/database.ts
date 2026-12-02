@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { AppError } from '../middleware/errorHandler';
 import { env, parseMysqlConnectionInfo } from './env';
 
 const globalForPrisma = globalThis as unknown as {
@@ -17,6 +18,18 @@ export function getPrismaClient(): PrismaClient | null {
   }
 
   return globalForPrisma.prisma;
+}
+
+export function requirePrisma(): PrismaClient {
+  const client = getPrismaClient();
+  if (!client) {
+    throw new AppError(
+      'Database MySQL belum terhubung. Pastikan DATABASE_URL pada file .env sudah dikonfigurasi dan server MySQL 8 aktif.',
+      503,
+      'DATABASE_UNAVAILABLE'
+    );
+  }
+  return client;
 }
 
 export interface DatabaseHealthResult {

@@ -253,6 +253,12 @@ export type SavingsGoalStatus =
   | 'SUDAH_DIBELI'
   | 'DIARSIPKAN';
 
+export interface ExpenseCategoryOption {
+  id: string;
+  name: string;
+  slug: string;
+}
+
 export interface SavingsGoal {
   id: string;
   name: string;
@@ -267,6 +273,12 @@ export interface SavingsGoal {
   status: SavingsGoalStatus;
   linkedWalletIds: string[];
   purchasedExpenseId?: string;
+  purchasedExpense?: {
+    id: string;
+    title: string;
+    amount: number;
+    date: string;
+  };
   isDeleted?: boolean;
   deletedAt?: string;
   deleteReason?: string;

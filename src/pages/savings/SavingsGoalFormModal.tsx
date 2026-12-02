@@ -151,7 +151,7 @@ export function SavingsGoalFormModal({
     reader.readAsDataURL(file);
   };
 
-  const handleSubmit = form.handleSubmit((raw) => {
+  const handleSubmit = form.handleSubmit(async (raw) => {
     const data = raw as SavingsGoalFormValues;
     const linked =
       selectedWalletIds.length > 0
@@ -161,7 +161,7 @@ export function SavingsGoalFormModal({
           : [];
 
     if (editingGoal) {
-      updateSavingsGoal(editingGoal.id, {
+      const ok = await updateSavingsGoal(editingGoal.id, {
         name: data.name.trim(),
         imagePath: data.imagePath?.trim() || undefined,
         category: data.category,
@@ -174,10 +174,12 @@ export function SavingsGoalFormModal({
         status: data.status,
         linkedWalletIds: linked,
       });
-      onClose();
-      onSaved?.(editingGoal.id);
+      if (ok) {
+        onClose();
+        onSaved?.(editingGoal.id);
+      }
     } else {
-      const createdId = addSavingsGoal({
+      const createdId = await addSavingsGoal({
         name: data.name.trim(),
         imagePath: data.imagePath?.trim() || undefined,
         category: data.category,
@@ -190,10 +192,14 @@ export function SavingsGoalFormModal({
         status: data.status,
         linkedWalletIds: linked,
       });
-      onClose();
-      onSaved?.(createdId);
+      if (createdId) {
+        onClose();
+        onSaved?.(createdId);
+      }
     }
   });
+
+  const submitting = form.formState.isSubmitting;
 
   return (
     <FormModal
@@ -201,14 +207,20 @@ export function SavingsGoalFormModal({
       size="lg"
       title={editingGoal ? `Edit Target: ${editingGoal.name}` : 'Buat Target Tabungan Baru'}
       subtitle="Dana tabungan dicadangkan sebagai alokasi dompet tanpa mengurangi saldo aktual."
-      onClose={onClose}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" disabled={submitting} onClick={onClose}>
             Batal
           </Button>
-          <Button variant="primary" onClick={handleSubmit}>
-            {editingGoal ? 'Simpan Perubahan' : 'Buat Target'}
+          <Button variant="primary" disabled={submitting} onClick={() => void handleSubmit()}>
+            {submitting
+              ? 'Menyimpan...'
+              : editingGoal
+                ? 'Simpan Perubahan'
+                : 'Buat Target'}
           </Button>
         </>
       }

@@ -71,7 +71,7 @@ export function computeRestoredDebtState(params: {
  */
 export async function archiveOrDeleteDebtTx(
   tx: Prisma.TransactionClient,
-  input: { debtId: number; reason: string }
+  input: { debtId: number; reason: string; expectedType?: DebtType }
 ) {
   const trimmedReason = input.reason.trim();
   if (trimmedReason.length < 3) {
@@ -83,7 +83,7 @@ export async function archiveOrDeleteDebtTx(
     include: { payments: { select: { id: true } } },
   });
 
-  if (!debt || debt.isDeleted) {
+  if (!debt || debt.isDeleted || (input.expectedType && debt.type !== input.expectedType)) {
     throw new AppError('Catatan utang/piutang tidak ditemukan atau sudah diarsipkan.', 404, 'DEBT_NOT_FOUND');
   }
 
@@ -148,7 +148,7 @@ export async function archiveOrDeleteDebtTx(
  */
 export async function restoreDebtTx(
   tx: Prisma.TransactionClient,
-  input: { debtId: number; referenceDate?: Date }
+  input: { debtId: number; referenceDate?: Date; expectedType?: DebtType }
 ) {
   const debt = await tx.debt.findUnique({
     where: { id: input.debtId },
@@ -160,7 +160,7 @@ export async function restoreDebtTx(
     },
   });
 
-  if (!debt || !debt.isDeleted) {
+  if (!debt || !debt.isDeleted || (input.expectedType && debt.type !== input.expectedType)) {
     throw new AppError('Catatan arsip utang/piutang tidak ditemukan.', 404, 'ARCHIVED_DEBT_NOT_FOUND');
   }
 
@@ -201,7 +201,7 @@ export async function restoreDebtTx(
  */
 export async function reverseDebtPaymentTx(
   tx: Prisma.TransactionClient,
-  input: { paymentId: number; reason: string; transactionDate?: Date }
+  input: { paymentId: number; reason: string; transactionDate?: Date; expectedType?: DebtType }
 ) {
   const trimmedReason = input.reason.trim();
   if (trimmedReason.length < 3) {
@@ -213,7 +213,11 @@ export async function reverseDebtPaymentTx(
     include: { debt: true },
   });
 
-  if (!payment || payment.status === DebtPaymentStatus.CANCELLED) {
+  if (
+    !payment ||
+    payment.status === DebtPaymentStatus.CANCELLED ||
+    (input.expectedType && payment.debt.type !== input.expectedType)
+  ) {
     throw new AppError('Cicilan tidak ditemukan atau sudah dibatalkan.', 400, 'INVALID_PAYMENT');
   }
   if (payment.debt.isDeleted) {
@@ -296,5 +300,231 @@ export async function reverseDebtPaymentTx(
     payment: cancelledPayment,
     debt: updatedDebt,
     reversalLedger,
+  };
+}
+
+export async function listDebtsData(
+  prisma: Prisma.TransactionClient | import('@prisma/client').PrismaClient,
+  options: { type?: DebtType; includeArchived?: boolean } = {}
+) {
+  const debts = await prisma.debt.findMany({
+    where: {
+      ...(options.type ? { type: options.type } : {}),
+      ...(options.includeArchived ? {} : { isDeleted: false }),
+    },
+    include: {
+      payments: { orderBy: [{ paymentDate: 'desc' }, { id: 'desc' }] },
+      auditLogs: { orderBy: { createdAt: 'desc' } },
+    },
+    orderBy: [{ isDeleted: 'asc' }, { dueDate: 'asc' }, { id: 'desc' }],
+  });
+
+  const paymentIds = debts.flatMap((d) => d.payments.map((p) => p.id));
+  const cashTransactions =
+    paymentIds.length > 0
+      ? await prisma.cashTransaction.findMany({
+          where: {
+            referenceType: CashReferenceType.DEBT_PAYMENT,
+            referenceId: { in: paymentIds },
+          },
+          orderBy: [{ transactionDate: 'desc' }, { id: 'desc' }],
+        })
+      : [];
+
+  return {
+    debts,
+    cashTransactions,
+  };
+}
+
+export async function createDebtTx(
+  tx: Prisma.TransactionClient,
+  input: {
+    type: DebtType;
+    partyName: string;
+    initialAmount: string | number;
+    loanDate: Date;
+    dueDate: Date;
+    walletId?: number | null;
+    affectsCashNow?: boolean;
+    notes?: string | null;
+  }
+) {
+  const amountCents = decimalToCents(input.initialAmount);
+  if (amountCents <= 0n) {
+    throw new AppError('Nominal awal harus lebih besar dari Rp0.', 400, 'INVALID_AMOUNT');
+  }
+
+  const amountStr = centsToDecimalString(amountCents);
+  const now = new Date();
+  const initialStatus =
+    input.dueDate.getTime() < new Date(now.toISOString().slice(0, 10)).getTime()
+      ? DebtStatus.OVERDUE
+      : DebtStatus.UNPAID;
+
+  const shouldAffectCash = Boolean(input.affectsCashNow && input.walletId);
+  const debt = await tx.debt.create({
+    data: {
+      type: input.type,
+      partyName: input.partyName.trim(),
+      walletId: shouldAffectCash ? input.walletId! : null,
+      initialAmount: amountStr,
+      paidAmount: '0.00',
+      remainingAmount: amountStr,
+      loanDate: input.loanDate,
+      dueDate: input.dueDate,
+      status: initialStatus,
+      affectsCashNow: shouldAffectCash,
+      notes: input.notes?.trim() || null,
+      isDeleted: false,
+    },
+  });
+
+  if (shouldAffectCash && input.walletId) {
+    const { recordLedgerEntryTx } = await import('./ledger.service');
+    await recordLedgerEntryTx(tx, {
+      walletId: input.walletId,
+      transactionDate: input.loanDate,
+      direction: input.type === DebtType.DEBT ? 'INFLOW' : 'OUTFLOW',
+      classification:
+        input.type === DebtType.DEBT
+          ? LedgerClassification.DEBT_DISBURSEMENT
+          : LedgerClassification.RECEIVABLE_DISBURSEMENT,
+      amount: amountStr,
+      referenceType: CashReferenceType.DEBT,
+      referenceId: debt.id,
+      description: `${input.type === DebtType.DEBT ? 'Pencairan pinjaman utang dari' : 'Pemberian pinjaman piutang ke'} ${debt.partyName}`,
+    });
+  }
+
+  await tx.debtAuditLog.create({
+    data: {
+      debtId: debt.id,
+      walletId: shouldAffectCash ? input.walletId ?? null : null,
+      action: DebtAuditAction.DEBT_CREATED,
+      newAmount: amountStr,
+      description: `${input.type === DebtType.DEBT ? 'Utang kepada' : 'Piutang kepada'} ${debt.partyName} sebesar Rp${amountStr} dicatat.`,
+    },
+  });
+
+  return tx.debt.findUniqueOrThrow({
+    where: { id: debt.id },
+    include: { payments: true, auditLogs: { orderBy: { createdAt: 'desc' } } },
+  });
+}
+
+export async function addDebtPaymentTx(
+  tx: Prisma.TransactionClient,
+  input: {
+    debtId: number;
+    paymentDate: Date;
+    amount: string | number;
+    walletId: number;
+    notes?: string | null;
+    expectedType?: DebtType;
+  }
+) {
+  const debt = await tx.debt.findUnique({
+    where: { id: input.debtId },
+    include: {
+      payments: {
+        where: { status: DebtPaymentStatus.VALID },
+        select: { amount: true },
+      },
+    },
+  });
+
+  if (!debt || debt.isDeleted || (input.expectedType && debt.type !== input.expectedType)) {
+    throw new AppError('Catatan utang/piutang tidak ditemukan atau sedang diarsipkan.', 404, 'DEBT_NOT_FOUND');
+  }
+
+  const amountCents = decimalToCents(input.amount);
+  const remainingCents = decimalToCents(debt.remainingAmount);
+  if (amountCents <= 0n || amountCents > remainingCents) {
+    throw new AppError(
+      'Nominal cicilan harus lebih besar dari Rp0 dan tidak boleh melebihi sisa tagihan.',
+      400,
+      'INVALID_PAYMENT_AMOUNT'
+    );
+  }
+
+  const wallet = await tx.wallet.findUnique({ where: { id: input.walletId } });
+  if (!wallet || !wallet.isActive) {
+    throw new AppError('Dompet tidak ditemukan atau berstatus nonaktif.', 400, 'WALLET_INACTIVE');
+  }
+
+  if (debt.type === DebtType.DEBT) {
+    const { getWalletAvailableBalanceTx } = await import('./savings.service');
+    const { availableCents } = await getWalletAvailableBalanceTx(tx, input.walletId);
+    if (amountCents > availableCents) {
+      throw new AppError(
+        `Saldo tersedia ${wallet.name} (Rp${centsToDecimalString(availableCents)}) tidak mencukupi untuk membayar cicilan utang.`,
+        400,
+        'INSUFFICIENT_AVAILABLE_BALANCE'
+      );
+    }
+  }
+
+  const amountStr = centsToDecimalString(amountCents);
+  const payment = await tx.debtPayment.create({
+    data: {
+      debtId: debt.id,
+      walletId: input.walletId,
+      paymentDate: input.paymentDate,
+      amount: amountStr,
+      notes: input.notes?.trim() || null,
+      status: DebtPaymentStatus.VALID,
+    },
+  });
+
+  const { recordLedgerEntryTx } = await import('./ledger.service');
+  const ledger = await recordLedgerEntryTx(tx, {
+    walletId: input.walletId,
+    transactionDate: input.paymentDate,
+    direction: debt.type === DebtType.DEBT ? 'OUTFLOW' : 'INFLOW',
+    classification:
+      debt.type === DebtType.DEBT
+        ? LedgerClassification.DEBT_REPAYMENT
+        : LedgerClassification.RECEIVABLE_REPAYMENT,
+    amount: amountStr,
+    referenceType: CashReferenceType.DEBT_PAYMENT,
+    referenceId: payment.id,
+    description: `${debt.type === DebtType.DEBT ? 'Pembayaran utang ke' : 'Penerimaan piutang dari'} ${debt.partyName}`,
+  });
+
+  const recomputed = computeRestoredDebtState({
+    initialAmountCents: decimalToCents(debt.initialAmount),
+    validPaymentAmountsCents: [
+      ...debt.payments.map((p) => decimalToCents(p.amount)),
+      amountCents,
+    ],
+    dueDate: debt.dueDate,
+    referenceDate: input.paymentDate,
+  });
+
+  const updatedDebt = await tx.debt.update({
+    where: { id: debt.id },
+    data: {
+      paidAmount: centsToDecimalString(recomputed.paidCents),
+      remainingAmount: centsToDecimalString(recomputed.remainingCents),
+      status: recomputed.status,
+    },
+  });
+
+  await tx.debtAuditLog.create({
+    data: {
+      debtId: debt.id,
+      walletId: input.walletId,
+      paymentId: payment.id,
+      action: DebtAuditAction.PAYMENT_ADDED,
+      newAmount: amountStr,
+      description: `${debt.type === DebtType.DEBT ? 'Cicilan utang' : 'Penerimaan piutang'} Rp${amountStr} (${debt.partyName}) melalui ${wallet.name}.`,
+    },
+  });
+
+  return {
+    debt: updatedDebt,
+    payment,
+    ledger,
   };
 }

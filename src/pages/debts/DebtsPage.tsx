@@ -11,6 +11,7 @@ import {
 import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
+import { DatabaseErrorBanner } from '../../components/common/DatabaseErrorBanner';
 import { DeleteArchiveConfirmModal } from '../../components/common/DeleteArchiveConfirmModal';
 import { FilterDropdown } from '../../components/common/FilterDropdown';
 import { PageHeader } from '../../components/common/PageHeader';
@@ -68,6 +69,9 @@ export function DebtsPage() {
     wallets,
     debtAuditLogs,
     cashLedger,
+    financeLoading,
+    financeError,
+    refreshFinanceData,
     getWalletName,
     addDebt,
     addDebtPayment,
@@ -84,11 +88,13 @@ export function DebtsPage() {
   const [detailDebtId, setDetailDebtId] = useState<string | null>(null);
   const [payDebt, setPayDebt] = useState<DebtRecord | null>(null);
   const [deleteDebtId, setDeleteDebtId] = useState<string | null>(null);
+  const [restoringDebtId, setRestoringDebtId] = useState<string | null>(null);
 
   // State inline reversal tanpa window.prompt
   const [reversingPaymentId, setReversingPaymentId] = useState<string | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [reversalError, setReversalError] = useState('');
+  const [reversalBusy, setReversalBusy] = useState(false);
 
   const defaultWalletId = wallets[0]?.id ?? '';
 
@@ -154,9 +160,9 @@ export function DebtsPage() {
     });
   };
 
-  const handleAddDebt = debtForm.handleSubmit((raw) => {
+  const handleAddDebt = debtForm.handleSubmit(async (raw) => {
     const data = raw as DebtFormValues;
-    addDebt({
+    const ok = await addDebt({
       kind: data.kind,
       partyName: data.partyName,
       initialAmount: Number(data.initialAmount),
@@ -164,13 +170,15 @@ export function DebtsPage() {
       dueDate: data.dueDate,
       notes: data.notes,
     });
-    setAddModalOpen(false);
+    if (ok) {
+      setAddModalOpen(false);
+    }
   });
 
-  const handleAddPayment = payForm.handleSubmit((raw) => {
+  const handleAddPayment = payForm.handleSubmit(async (raw) => {
     if (!payDebt) return;
     const data = raw as PaymentFormValues;
-    const ok = addDebtPayment(payDebt.id, {
+    const ok = await addDebtPayment(payDebt.id, {
       date: data.date,
       amount: Number(data.amount),
       walletId: data.walletId,
@@ -442,13 +450,15 @@ export function DebtsPage() {
           <Button
             variant="secondary"
             size="sm"
+            disabled={restoringDebtId === d.id}
             onClick={(e) => {
               e.stopPropagation();
-              restoreDebt(d.id);
+              setRestoringDebtId(d.id);
+              void restoreDebt(d.id).finally(() => setRestoringDebtId(null));
             }}
           >
             <RotateCcw className="h-3.5 w-3.5 text-[#448361]" />
-            Pulihkan
+            {restoringDebtId === d.id ? 'Memulihkan...' : 'Pulihkan'}
           </Button>
         </div>
       ),
@@ -467,6 +477,18 @@ export function DebtsPage() {
           </Button>
         }
       />
+
+      <DatabaseErrorBanner
+        message={financeError}
+        loading={financeLoading}
+        onRetry={refreshFinanceData}
+      />
+
+      {financeLoading && debts.length === 0 ? (
+        <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-3 text-[13px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+          Memuat data utang & piutang dari database MySQL...
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatCard
@@ -588,15 +610,25 @@ export function DebtsPage() {
       <FormModal
         open={addModalOpen}
         title="Catat Utang / Piutang Baru"
-        subtitle="Disimpan ke state lokal untuk simulasi cicilan"
-        onClose={() => setAddModalOpen(false)}
+        subtitle="Disimpan secara permanen ke database MySQL"
+        onClose={() => {
+          if (!debtForm.formState.isSubmitting) setAddModalOpen(false);
+        }}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setAddModalOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={debtForm.formState.isSubmitting}
+              onClick={() => setAddModalOpen(false)}
+            >
               Batal
             </Button>
-            <Button variant="primary" onClick={handleAddDebt}>
-              Simpan
+            <Button
+              variant="primary"
+              disabled={debtForm.formState.isSubmitting}
+              onClick={() => void handleAddDebt()}
+            >
+              {debtForm.formState.isSubmitting ? 'Menyimpan...' : 'Simpan'}
             </Button>
           </>
         }
@@ -652,10 +684,14 @@ export function DebtsPage() {
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={() => restoreDebt(detailDebt.id)}
+                  disabled={restoringDebtId === detailDebt.id}
+                  onClick={() => {
+                    setRestoringDebtId(detailDebt.id);
+                    void restoreDebt(detailDebt.id).finally(() => setRestoringDebtId(null));
+                  }}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Pulihkan dari Arsip
+                  {restoringDebtId === detailDebt.id ? 'Memulihkan...' : 'Pulihkan dari Arsip'}
                 </Button>
               ) : detailDebt ? (
                 <>
@@ -839,6 +875,7 @@ export function DebtsPage() {
                     <Button
                       variant="secondary"
                       size="sm"
+                      disabled={reversalBusy}
                       onClick={() => {
                         setReversingPaymentId(null);
                         setReversalError('');
@@ -849,20 +886,30 @@ export function DebtsPage() {
                     <Button
                       variant="danger"
                       size="sm"
-                      onClick={() => {
+                      disabled={reversalBusy}
+                      onClick={async () => {
                         const trimmed = reversalReason.trim();
                         if (trimmed.length < 3) {
                           setReversalError('Alasan pembatalan wajib diisi minimal 3 karakter.');
                           return;
                         }
-                        const ok = cancelDebtPayment(detailDebt.id, reversingPaymentId, trimmed);
-                        if (ok) {
-                          setReversingPaymentId(null);
-                          setReversalReason('');
+                        setReversalBusy(true);
+                        try {
+                          const ok = await cancelDebtPayment(
+                            detailDebt.id,
+                            reversingPaymentId,
+                            trimmed
+                          );
+                          if (ok) {
+                            setReversingPaymentId(null);
+                            setReversalReason('');
+                          }
+                        } finally {
+                          setReversalBusy(false);
                         }
                       }}
                     >
-                      Konfirmasi Reversal
+                      {reversalBusy ? 'Memproses...' : 'Konfirmasi Reversal'}
                     </Button>
                   </div>
                 </div>
@@ -957,14 +1004,24 @@ export function DebtsPage() {
           payDebt ? `Sisa saat ini: ${formatRupiah(payDebt.remainingAmount)}` : undefined
         }
         size="sm"
-        onClose={() => setPayDebt(null)}
+        onClose={() => {
+          if (!payForm.formState.isSubmitting) setPayDebt(null);
+        }}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setPayDebt(null)}>
+            <Button
+              variant="secondary"
+              disabled={payForm.formState.isSubmitting}
+              onClick={() => setPayDebt(null)}
+            >
               Batal
             </Button>
-            <Button variant="primary" onClick={handleAddPayment}>
-              Konfirmasi Pembayaran
+            <Button
+              variant="primary"
+              disabled={payForm.formState.isSubmitting}
+              onClick={() => void handleAddPayment()}
+            >
+              {payForm.formState.isSubmitting ? 'Menyimpan...' : 'Konfirmasi Pembayaran'}
             </Button>
           </>
         }
@@ -1012,16 +1069,17 @@ export function DebtsPage() {
         canPermanentDelete={Boolean(deleteImpact?.canPermanentDelete)}
         balanceImpactMessage={deleteImpact?.balanceImpactMessage ?? ''}
         archiveNoticeMessage="Catatan ini sudah memiliki riwayat pembayaran atau transaksi kas terkait sehingga tidak dapat dihapus permanen. Data akan diarsipkan (soft delete) agar seluruh histori cicilan dan entri buku kas (cash_transactions) tetap terjaga."
-        onConfirm={(reason) => {
-          if (!deleteTargetDebt) return;
+        onConfirm={async (reason) => {
+          if (!deleteTargetDebt) return false;
           const isPermanent = Boolean(deleteImpact?.canPermanentDelete);
-          const ok = deleteOrArchiveDebt(deleteTargetDebt.id, reason);
+          const ok = await deleteOrArchiveDebt(deleteTargetDebt.id, reason);
           if (ok) {
             setDeleteDebtId(null);
             if (isPermanent && detailDebtId === deleteTargetDebt.id) {
               setDetailDebtId(null);
             }
           }
+          return ok;
         }}
         onCancel={() => setDeleteDebtId(null)}
       />

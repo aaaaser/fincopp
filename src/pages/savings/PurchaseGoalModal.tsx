@@ -89,9 +89,9 @@ export function PurchaseGoalModal({ open, goal, onClose }: PurchaseGoalModalProp
   const shortage = Math.max(0, watchActual - totalAllocated);
   const surplus = Math.max(0, totalAllocated - watchActual);
 
-  const handleSubmit = form.handleSubmit((raw) => {
+  const handleSubmit = form.handleSubmit(async (raw) => {
     const data = raw as PurchaseFormValues;
-    const ok = markGoalAsPurchased(goal.id, {
+    const ok = await markGoalAsPurchased(goal.id, {
       title: data.title.trim(),
       category: data.category,
       purchaseDate: data.purchaseDate,
@@ -104,20 +104,24 @@ export function PurchaseGoalModal({ open, goal, onClose }: PurchaseGoalModalProp
     if (ok) onClose();
   });
 
+  const submitting = form.formState.isSubmitting;
+
   return (
     <FormModal
       open={open}
       size="lg"
       title={`Catat Pembelian: ${goal.name}`}
       subtitle="Transaksi pembelian dicatat ke modul Pengeluaran dan alokasi target dilepas tanpa pengurangan saldo ganda."
-      onClose={onClose}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" disabled={submitting} onClick={onClose}>
             Batal
           </Button>
-          <Button variant="primary" onClick={handleSubmit}>
-            Catat Pembelian & Tandai Dibeli
+          <Button variant="primary" disabled={submitting} onClick={() => void handleSubmit()}>
+            {submitting ? 'Memproses...' : 'Catat Pembelian & Tandai Dibeli'}
           </Button>
         </>
       }

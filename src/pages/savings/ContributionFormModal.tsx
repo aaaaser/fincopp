@@ -88,18 +88,18 @@ export function ContributionFormModal({
       ? availableOnSelected + editingContribution.amount
       : availableOnSelected;
 
-  const handleSubmit = form.handleSubmit((raw) => {
+  const handleSubmit = form.handleSubmit(async (raw) => {
     const data = raw as ContributionFormValues;
     let ok = false;
     if (editingContribution) {
-      ok = editSavingsContribution(editingContribution.id, {
+      ok = await editSavingsContribution(editingContribution.id, {
         walletId: data.walletId,
         amount: Number(data.amount),
         contributionDate: data.contributionDate,
         note: data.note?.trim() || undefined,
       });
     } else {
-      ok = addSavingsContribution({
+      ok = await addSavingsContribution({
         goalId: data.goalId,
         walletId: data.walletId,
         amount: Number(data.amount),
@@ -110,20 +110,28 @@ export function ContributionFormModal({
     if (ok) onClose();
   });
 
+  const submitting = form.formState.isSubmitting;
+
   return (
     <FormModal
       open={open}
       size="md"
       title={editingContribution ? 'Edit Setoran Tabungan' : 'Tambah Setoran Tabungan'}
       subtitle="Dana dicadangkan dari saldo tersedia dompet tanpa mencatat transaksi pengeluaran."
-      onClose={onClose}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" disabled={submitting} onClick={onClose}>
             Batal
           </Button>
-          <Button variant="primary" onClick={handleSubmit}>
-            {editingContribution ? 'Simpan Perubahan' : 'Alokasikan Setoran'}
+          <Button variant="primary" disabled={submitting} onClick={() => void handleSubmit()}>
+            {submitting
+              ? 'Menyimpan...'
+              : editingContribution
+                ? 'Simpan Perubahan'
+                : 'Alokasikan Setoran'}
           </Button>
         </>
       }

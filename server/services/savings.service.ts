@@ -907,3 +907,307 @@ export async function restoreSavingsGoalTx(
 
   return restored;
 }
+
+export async function listSavingsGoalsData(
+  prisma: Prisma.TransactionClient | import('@prisma/client').PrismaClient,
+  options: { includeArchived?: boolean } = {}
+) {
+  const whereGoal = options.includeArchived
+    ? {}
+    : {
+        isDeleted: false,
+        status: { not: SavingsGoalStatus.ARCHIVED },
+      };
+
+  const goals = await prisma.savingsGoal.findMany({
+    where: whereGoal,
+    include: {
+      allocations: { orderBy: { id: 'asc' } },
+      contributions: { orderBy: [{ contributionDate: 'desc' }, { id: 'desc' }] },
+      auditLogs: { orderBy: { createdAt: 'desc' } },
+      purchasedExpense: {
+        select: {
+          id: true,
+          title: true,
+          amount: true,
+          transactionDate: true,
+        },
+      },
+    },
+    orderBy: [{ isDeleted: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
+  });
+
+  return goals;
+}
+
+export async function getSavingsGoalDetail(
+  prisma: Prisma.TransactionClient | import('@prisma/client').PrismaClient,
+  goalId: number
+) {
+  const goal = await prisma.savingsGoal.findUnique({
+    where: { id: goalId },
+    include: {
+      allocations: { orderBy: { id: 'asc' } },
+      contributions: { orderBy: [{ contributionDate: 'desc' }, { id: 'desc' }] },
+      auditLogs: { orderBy: { createdAt: 'desc' } },
+      purchasedExpense: {
+        select: {
+          id: true,
+          title: true,
+          amount: true,
+          transactionDate: true,
+        },
+      },
+    },
+  });
+
+  if (!goal) {
+    throw new AppError('Target tabungan tidak ditemukan.', 404, 'GOAL_NOT_FOUND');
+  }
+
+  return goal;
+}
+
+export async function createSavingsGoalTx(
+  tx: Prisma.TransactionClient,
+  input: {
+    name: string;
+    imageUrl?: string | null;
+    category: import('@prisma/client').SavingsGoalCategory;
+    description?: string | null;
+    targetAmount: string | number;
+    startDate: Date;
+    targetDate?: Date | null;
+    priority: import('@prisma/client').SavingsGoalPriority;
+    notes?: string | null;
+    status: SavingsGoalStatus;
+    linkedWalletIds?: number[];
+  }
+) {
+  const targetCents = decimalToCents(input.targetAmount);
+  if (targetCents <= 0n) {
+    throw new AppError('Target nominal harus lebih besar dari Rp0.', 400, 'INVALID_AMOUNT');
+  }
+
+  const uniqueWalletIds = Array.from(new Set(input.linkedWalletIds ?? []));
+  if (uniqueWalletIds.length > 0) {
+    const foundWallets = await tx.wallet.findMany({
+      where: { id: { in: uniqueWalletIds } },
+      select: { id: true },
+    });
+    if (foundWallets.length !== uniqueWalletIds.length) {
+      throw new AppError(
+        'Salah satu dompet alokasi yang dipilih tidak ditemukan.',
+        400,
+        'WALLET_NOT_FOUND'
+      );
+    }
+  }
+
+  const targetStr = centsToDecimalString(targetCents);
+  const goal = await tx.savingsGoal.create({
+    data: {
+      name: input.name.trim(),
+      imageUrl: input.imageUrl?.trim() || null,
+      category: input.category,
+      description: input.description?.trim() || null,
+      targetAmount: targetStr,
+      startDate: input.startDate,
+      targetDate: input.targetDate ?? null,
+      priority: input.priority,
+      notes: input.notes?.trim() || null,
+      status: input.status,
+      isDeleted: false,
+    },
+  });
+
+  for (const walletId of uniqueWalletIds) {
+    await tx.savingsGoalAllocation.create({
+      data: {
+        goalId: goal.id,
+        walletId,
+        allocatedAmount: '0.00',
+      },
+    });
+  }
+
+  await tx.savingsAuditLog.create({
+    data: {
+      goalId: goal.id,
+      action: SavingsAuditAction.GOAL_CREATED,
+      newAmount: targetStr,
+      description: `Target "${goal.name}" dibuat dengan target Rp${targetStr}.`,
+    },
+  });
+
+  return getSavingsGoalDetail(tx, goal.id);
+}
+
+export async function updateSavingsGoalTx(
+  tx: Prisma.TransactionClient,
+  goalId: number,
+  input: {
+    name?: string;
+    imageUrl?: string | null;
+    category?: import('@prisma/client').SavingsGoalCategory;
+    description?: string | null;
+    targetAmount?: string | number;
+    startDate?: Date;
+    targetDate?: Date | null;
+    priority?: import('@prisma/client').SavingsGoalPriority;
+    notes?: string | null;
+    status?: SavingsGoalStatus;
+    linkedWalletIds?: number[];
+  }
+) {
+  const existing = await tx.savingsGoal.findUnique({
+    where: { id: goalId },
+    include: {
+      allocations: true,
+      contributions: {
+        where: { status: SavingsContributionStatus.VALID },
+        select: { amount: true },
+      },
+    },
+  });
+
+  if (!existing || existing.isDeleted || existing.status === SavingsGoalStatus.ARCHIVED) {
+    throw new AppError('Target tabungan tidak ditemukan atau sedang diarsipkan.', 404, 'GOAL_NOT_FOUND');
+  }
+
+  const nextTargetCents =
+    input.targetAmount !== undefined
+      ? decimalToCents(input.targetAmount)
+      : decimalToCents(existing.targetAmount);
+  if (nextTargetCents <= 0n) {
+    throw new AppError('Target nominal harus lebih besar dari Rp0.', 400, 'INVALID_AMOUNT');
+  }
+
+  const validSumCents = existing.contributions.reduce(
+    (s, c) => s + decimalToCents(c.amount),
+    0n
+  );
+
+  let nextStatus = input.status ?? existing.status;
+  if (nextStatus === SavingsGoalStatus.ACTIVE && validSumCents >= nextTargetCents) {
+    nextStatus = SavingsGoalStatus.ACHIEVED;
+  }
+
+  const nextTargetStr = centsToDecimalString(nextTargetCents);
+  await tx.savingsGoal.update({
+    where: { id: goalId },
+    data: {
+      ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+      ...(input.imageUrl !== undefined ? { imageUrl: input.imageUrl?.trim() || null } : {}),
+      ...(input.category !== undefined ? { category: input.category } : {}),
+      ...(input.description !== undefined ? { description: input.description?.trim() || null } : {}),
+      ...(input.targetAmount !== undefined ? { targetAmount: nextTargetStr } : {}),
+      ...(input.startDate !== undefined ? { startDate: input.startDate } : {}),
+      ...(input.targetDate !== undefined ? { targetDate: input.targetDate } : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
+      status: nextStatus,
+    },
+  });
+
+  if (input.linkedWalletIds) {
+    const uniqueWalletIds = Array.from(new Set(input.linkedWalletIds));
+    if (uniqueWalletIds.length > 0) {
+      const foundWallets = await tx.wallet.findMany({
+        where: { id: { in: uniqueWalletIds } },
+        select: { id: true },
+      });
+      if (foundWallets.length !== uniqueWalletIds.length) {
+        throw new AppError(
+          'Salah satu dompet alokasi yang dipilih tidak ditemukan.',
+          400,
+          'WALLET_NOT_FOUND'
+        );
+      }
+    }
+
+    for (const wid of uniqueWalletIds) {
+      await tx.savingsGoalAllocation.upsert({
+        where: { goalId_walletId: { goalId, walletId: wid } },
+        create: { goalId, walletId: wid, allocatedAmount: '0.00' },
+        update: {},
+      });
+    }
+
+    await tx.savingsGoalAllocation.deleteMany({
+      where: {
+        goalId,
+        walletId: { notIn: uniqueWalletIds },
+        allocatedAmount: { lte: 0 },
+      },
+    });
+  }
+
+  await tx.savingsAuditLog.create({
+    data: {
+      goalId,
+      action: SavingsAuditAction.GOAL_UPDATED,
+      previousAmount: existing.targetAmount,
+      newAmount: nextTargetStr,
+      description: `Informasi target "${input.name?.trim() ?? existing.name}" diperbarui.`,
+    },
+  });
+
+  return getSavingsGoalDetail(tx, goalId);
+}
+
+export async function updateSavingsGoalStatusTx(
+  tx: Prisma.TransactionClient,
+  goalId: number,
+  nextStatus: SavingsGoalStatus
+) {
+  const existing = await tx.savingsGoal.findUnique({
+    where: { id: goalId },
+    include: { allocations: true },
+  });
+
+  if (!existing || existing.isDeleted || existing.status === SavingsGoalStatus.ARCHIVED) {
+    throw new AppError('Target tabungan tidak ditemukan atau sedang diarsipkan.', 404, 'GOAL_NOT_FOUND');
+  }
+
+  const allocatedTotalCents = existing.allocations.reduce(
+    (s, a) => s + decimalToCents(a.allocatedAmount),
+    0n
+  );
+
+  const shouldRelease =
+    nextStatus === SavingsGoalStatus.CANCELLED ||
+    nextStatus === SavingsGoalStatus.COMPLETED;
+
+  if (shouldRelease && allocatedTotalCents > 0n) {
+    await tx.savingsGoalAllocation.updateMany({
+      where: { goalId },
+      data: { allocatedAmount: '0.00' },
+    });
+
+    await tx.savingsAuditLog.create({
+      data: {
+        goalId,
+        action: SavingsAuditAction.ALLOCATION_RELEASED,
+        previousAmount: centsToDecimalString(allocatedTotalCents),
+        newAmount: '0.00',
+        description: `Alokasi dana Rp${centsToDecimalString(allocatedTotalCents)} dilepaskan kembali ke saldo tersedia dompet.`,
+      },
+    });
+  }
+
+  await tx.savingsGoal.update({
+    where: { id: goalId },
+    data: { status: nextStatus },
+  });
+
+  await tx.savingsAuditLog.create({
+    data: {
+      goalId,
+      action: SavingsAuditAction.STATUS_CHANGED,
+      description: `Status target "${existing.name}" diubah dari ${existing.status} menjadi ${nextStatus}.`,
+    },
+  });
+
+  return getSavingsGoalDetail(tx, goalId);
+}

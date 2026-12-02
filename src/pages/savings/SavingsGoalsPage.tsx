@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { DatabaseErrorBanner } from '../../components/common/DatabaseErrorBanner';
 import { DeleteArchiveConfirmModal } from '../../components/common/DeleteArchiveConfirmModal';
 import { EmptyState } from '../../components/common/EmptyState';
 import { FilterDropdown } from '../../components/common/FilterDropdown';
@@ -41,6 +42,9 @@ export function SavingsGoalsPage() {
     savingsAllocations,
     expenses,
     wallets,
+    financeLoading,
+    financeError,
+    refreshFinanceData,
     getGoalProgress,
     getWalletName,
     getSavingsGoalDeletionImpact,
@@ -61,6 +65,7 @@ export function SavingsGoalsPage() {
   const [contribGoalId, setContribGoalId] = useState<string | undefined>(undefined);
   const [contribModalOpen, setContribModalOpen] = useState(false);
   const [deleteGoalId, setDeleteGoalId] = useState<string | null>(null);
+  const [restoringGoalId, setRestoringGoalId] = useState<string | null>(null);
 
   const enrichedGoals = useMemo(() => {
     return savingsGoals.map((goal) => {
@@ -351,9 +356,11 @@ export function SavingsGoalsPage() {
       sortable: true,
       sortValue: (r) => r.goal.name,
       render: (r) => {
-        const linkedExpense = r.goal.purchasedExpenseId
-          ? expenses.find((e) => e.id === r.goal.purchasedExpenseId)
-          : undefined;
+        const linkedExpense =
+          r.goal.purchasedExpense ??
+          (r.goal.purchasedExpenseId
+            ? expenses.find((e) => e.id === r.goal.purchasedExpenseId)
+            : undefined);
         return (
           <div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -417,13 +424,15 @@ export function SavingsGoalsPage() {
           <Button
             variant="secondary"
             size="sm"
+            disabled={restoringGoalId === r.goal.id}
             onClick={(e) => {
               e.stopPropagation();
-              restoreSavingsGoal(r.goal.id);
+              setRestoringGoalId(r.goal.id);
+              void restoreSavingsGoal(r.goal.id).finally(() => setRestoringGoalId(null));
             }}
           >
             <RotateCcw className="h-3.5 w-3.5 text-[#448361]" />
-            Pulihkan
+            {restoringGoalId === r.goal.id ? 'Memulihkan...' : 'Pulihkan'}
           </Button>
         </div>
       ),
@@ -463,6 +472,18 @@ export function SavingsGoalsPage() {
           </>
         }
       />
+
+      <DatabaseErrorBanner
+        message={financeError}
+        loading={financeLoading}
+        onRetry={refreshFinanceData}
+      />
+
+      {financeLoading && savingsGoals.length === 0 ? (
+        <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-3 text-[13px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+          Memuat data target tabungan dari database MySQL...
+        </div>
+      ) : null}
 
       {/* Ringkasan Statistik (Hanya Target Non-Arsip) */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -878,10 +899,11 @@ export function SavingsGoalsPage() {
             ? 'Target ini sudah terhubung dengan transaksi pengeluaran pembelian. Target akan diarsipkan (soft delete) agar histori transaksi tetap valid.'
             : 'Target ini sudah memiliki riwayat setoran sehingga tidak dapat dihapus permanen. Alokasi dana aktif akan dilepaskan kembali ke saldo tersedia sebelum target dipindahkan ke Arsip.'
         }
-        onConfirm={(reason) => {
-          if (!deleteTargetGoal) return;
-          const ok = deleteOrArchiveSavingsGoal(deleteTargetGoal.id, reason);
+        onConfirm={async (reason) => {
+          if (!deleteTargetGoal) return false;
+          const ok = await deleteOrArchiveSavingsGoal(deleteTargetGoal.id, reason);
           if (ok) setDeleteGoalId(null);
+          return ok;
         }}
         onCancel={() => setDeleteGoalId(null)}
       />

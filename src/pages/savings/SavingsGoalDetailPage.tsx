@@ -19,6 +19,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { SavingsGrowthChart } from '../../components/charts/SavingsGrowthChart';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { DatabaseErrorBanner } from '../../components/common/DatabaseErrorBanner';
 import { DateRangePicker } from '../../components/common/DateRangePicker';
 import { DeleteArchiveConfirmModal } from '../../components/common/DeleteArchiveConfirmModal';
 import { EmptyState } from '../../components/common/EmptyState';
@@ -50,6 +51,9 @@ export function SavingsGoalDetailPage() {
     savingsAuditLogs,
     expenses,
     wallets,
+    financeLoading,
+    financeError,
+    refreshFinanceData,
     getGoalProgress,
     getWalletName,
     getWalletAvailableBalance,
@@ -82,10 +86,26 @@ export function SavingsGoalDetailPage() {
   const [contribEndDate, setContribEndDate] = useState('');
   const [contribWalletFilter, setContribWalletFilter] = useState('ALL');
 
+  const [statusBusy, setStatusBusy] = useState(false);
+
   const deleteImpact = useMemo(
     () => (goal ? getSavingsGoalDeletionImpact(goal.id) : null),
     [goal, getSavingsGoalDeletionImpact]
   );
+
+  if (financeLoading && !goal) {
+    return (
+      <div className="space-y-4">
+        <Button variant="secondary" size="sm" onClick={() => navigate('/target-tabungan')}>
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Kembali ke Target Tabungan
+        </Button>
+        <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-6 text-[13px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+          Memuat detail target tabungan dari database MySQL...
+        </div>
+      </div>
+    );
+  }
 
   if (!goal) {
     return (
@@ -94,10 +114,15 @@ export function SavingsGoalDetailPage() {
           <ArrowLeft className="h-3.5 w-3.5" />
           Kembali ke Target Tabungan
         </Button>
+        <DatabaseErrorBanner
+          message={financeError}
+          loading={financeLoading}
+          onRetry={refreshFinanceData}
+        />
         <EmptyState
           icon={Target}
           title="Target Tabungan Tidak Ditemukan"
-          description="Target yang Anda cari mungkin sudah dihapus permanen atau tidak tersedia pada data simulasi saat ini."
+          description="Target yang Anda cari mungkin sudah dihapus permanen dari database MySQL atau tidak tersedia."
           actionLabel="Kembali ke Daftar Target"
           onAction={() => navigate('/target-tabungan')}
         />
@@ -109,9 +134,11 @@ export function SavingsGoalDetailPage() {
   const statusMeta = SAVINGS_STATUS_META[goal.status];
   const prioMeta = SAVINGS_PRIORITY_META[goal.priority];
   const isArchived = Boolean(goal.isDeleted) || goal.status === 'DIARSIPKAN';
-  const linkedPurchaseExpense = goal.purchasedExpenseId
-    ? expenses.find((e) => e.id === goal.purchasedExpenseId) ?? null
-    : null;
+  const linkedPurchaseExpense =
+    goal.purchasedExpense ??
+    (goal.purchasedExpenseId
+      ? expenses.find((e) => e.id === goal.purchasedExpenseId) ?? null
+      : null);
 
   const goalAllocs = savingsAllocations.filter((a) => a.goalId === goal.id);
   const walletCards = Array.from(
@@ -166,10 +193,14 @@ export function SavingsGoalDetailPage() {
             <Button
               variant="primary"
               size="sm"
-              onClick={() => restoreSavingsGoal(goal.id)}
+              disabled={statusBusy}
+              onClick={() => {
+                setStatusBusy(true);
+                void restoreSavingsGoal(goal.id).finally(() => setStatusBusy(false));
+              }}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Pulihkan Target
+              {statusBusy ? 'Memulihkan...' : 'Pulihkan Target'}
             </Button>
           ) : (
             <>
@@ -211,7 +242,13 @@ export function SavingsGoalDetailPage() {
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => updateSavingsGoalStatus(goal.id, 'DITUNDA')}
+                  disabled={statusBusy}
+                  onClick={() => {
+                    setStatusBusy(true);
+                    void updateSavingsGoalStatus(goal.id, 'DITUNDA').finally(() =>
+                      setStatusBusy(false)
+                    );
+                  }}
                 >
                   <PauseCircle className="h-3.5 w-3.5 text-[#CB912F]" />
                   Tunda
@@ -220,7 +257,13 @@ export function SavingsGoalDetailPage() {
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => updateSavingsGoalStatus(goal.id, 'AKTIF')}
+                  disabled={statusBusy}
+                  onClick={() => {
+                    setStatusBusy(true);
+                    void updateSavingsGoalStatus(goal.id, 'AKTIF').finally(() =>
+                      setStatusBusy(false)
+                    );
+                  }}
                 >
                   <PlayCircle className="h-3.5 w-3.5 text-[#448361]" />
                   Aktifkan
@@ -250,6 +293,12 @@ export function SavingsGoalDetailPage() {
         }
       />
 
+      <DatabaseErrorBanner
+        message={financeError}
+        loading={financeLoading}
+        onRetry={refreshFinanceData}
+      />
+
       {/* Banner Arsip */}
       {isArchived ? (
         <div className="flex flex-col justify-between gap-3 rounded-[2px] border border-[#CB912F]/40 bg-[#CB912F]/10 px-4 py-3.5 sm:flex-row sm:items-center">
@@ -273,10 +322,14 @@ export function SavingsGoalDetailPage() {
           <Button
             variant="primary"
             size="sm"
-            onClick={() => restoreSavingsGoal(goal.id)}
+            disabled={statusBusy}
+            onClick={() => {
+              setStatusBusy(true);
+              void restoreSavingsGoal(goal.id).finally(() => setStatusBusy(false));
+            }}
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Pulihkan Target
+            {statusBusy ? 'Memulihkan...' : 'Pulihkan Target'}
           </Button>
         </div>
       ) : null}
@@ -659,9 +712,11 @@ export function SavingsGoalDetailPage() {
             : ''
         }
         confirmLabel="Ya, Batalkan Setoran"
-        onConfirm={() => {
-          if (cancelContribTarget) cancelSavingsContribution(cancelContribTarget.id);
-          setCancelContribTarget(null);
+        onConfirm={async () => {
+          if (cancelContribTarget) {
+            const ok = await cancelSavingsContribution(cancelContribTarget.id);
+            if (ok) setCancelContribTarget(null);
+          }
         }}
         onCancel={() => setCancelContribTarget(null)}
       />
@@ -672,9 +727,9 @@ export function SavingsGoalDetailPage() {
         message={`Target "${goal.name}" akan ditandai Selesai tanpa membuat transaksi pengeluaran otomatis. Seluruh alokasi dana tercadang akan dilepaskan menjadi saldo tersedia dompet.`}
         danger={false}
         confirmLabel="Ya, Tandai Selesai"
-        onConfirm={() => {
-          updateSavingsGoalStatus(goal.id, 'SELESAI');
-          setCompleteGoalConfirmOpen(false);
+        onConfirm={async () => {
+          const ok = await updateSavingsGoalStatus(goal.id, 'SELESAI');
+          if (ok) setCompleteGoalConfirmOpen(false);
         }}
         onCancel={() => setCompleteGoalConfirmOpen(false)}
       />
@@ -684,9 +739,9 @@ export function SavingsGoalDetailPage() {
         title="Batalkan Target Tabungan?"
         message={`Target "${goal.name}" akan dibatalkan dan seluruh dana alokasi aktif akan dikembalikan menjadi saldo tersedia dompet.`}
         confirmLabel="Ya, Batalkan Target"
-        onConfirm={() => {
-          updateSavingsGoalStatus(goal.id, 'DIBATALKAN');
-          setCancelGoalConfirmOpen(false);
+        onConfirm={async () => {
+          const ok = await updateSavingsGoalStatus(goal.id, 'DIBATALKAN');
+          if (ok) setCancelGoalConfirmOpen(false);
         }}
         onCancel={() => setCancelGoalConfirmOpen(false)}
       />
@@ -708,15 +763,16 @@ export function SavingsGoalDetailPage() {
             ? 'Target ini sudah terhubung dengan transaksi pengeluaran pembelian. Target akan diarsipkan (soft delete) agar histori transaksi tetap valid.'
             : 'Target ini sudah memiliki riwayat setoran sehingga tidak dapat dihapus permanen. Alokasi dana aktif akan dilepaskan kembali ke saldo tersedia sebelum target dipindahkan ke Arsip.'
         }
-        onConfirm={(reason) => {
+        onConfirm={async (reason) => {
           const isPermanent = Boolean(deleteImpact?.canPermanentDelete);
-          const ok = deleteOrArchiveSavingsGoal(goal.id, reason);
+          const ok = await deleteOrArchiveSavingsGoal(goal.id, reason);
           if (ok) {
             setDeleteConfirmOpen(false);
             if (isPermanent) {
               navigate('/target-tabungan');
             }
           }
+          return ok;
         }}
         onCancel={() => setDeleteConfirmOpen(false)}
       />

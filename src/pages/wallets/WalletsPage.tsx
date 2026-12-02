@@ -3,6 +3,7 @@ import { Banknote, Building2, Eye, Info, Pencil, Plus, Smartphone, Target, Walle
 import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
+import { DatabaseErrorBanner } from '../../components/common/DatabaseErrorBanner';
 import { FilterDropdown } from '../../components/common/FilterDropdown';
 import { PageHeader } from '../../components/common/PageHeader';
 import { SearchInput } from '../../components/common/SearchInput';
@@ -47,6 +48,9 @@ export function WalletsPage() {
     debts,
     savingsGoals,
     savingsAllocations,
+    financeLoading,
+    financeError,
+    refreshFinanceData,
     getWalletName,
     getWalletAllocatedAmount,
     getWalletAvailableBalance,
@@ -95,17 +99,18 @@ export function WalletsPage() {
     setModalOpen(true);
   };
 
-  const handleSubmit = form.handleSubmit((data) => {
+  const handleSubmit = form.handleSubmit(async (data) => {
     const parsed = data as WalletFormValues;
+    let ok = false;
     if (editingWallet) {
-      updateWallet(editingWallet.id, {
+      ok = await updateWallet(editingWallet.id, {
         name: parsed.name,
         type: parsed.type,
         description: parsed.description,
         isActive: parsed.isActive,
       });
     } else {
-      addWallet({
+      ok = await addWallet({
         name: parsed.name,
         type: parsed.type,
         initialBalance: Number(parsed.initialBalance),
@@ -113,7 +118,7 @@ export function WalletsPage() {
         isActive: parsed.isActive,
       });
     }
-    setModalOpen(false);
+    if (ok) setModalOpen(false);
   });
 
   const filteredWallets = useMemo(() => {
@@ -372,6 +377,18 @@ export function WalletsPage() {
         }
       />
 
+      <DatabaseErrorBanner
+        message={financeError}
+        loading={financeLoading}
+        onRetry={refreshFinanceData}
+      />
+
+      {financeLoading && wallets.length === 0 ? (
+        <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-3 text-[13px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+          Memuat daftar dompet dari database MySQL...
+        </div>
+      ) : null}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Total Saldo Aktual"
@@ -489,15 +506,29 @@ export function WalletsPage() {
       <FormModal
         open={modalOpen}
         title={editingWallet ? `Edit Dompet: ${editingWallet.name}` : 'Tambah Dompet Baru'}
-        subtitle="Perubahan disimpan pada state lokal simulasi"
-        onClose={() => setModalOpen(false)}
+        subtitle="Disimpan secara permanen ke database MySQL"
+        onClose={() => {
+          if (!form.formState.isSubmitting) setModalOpen(false);
+        }}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setModalOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={form.formState.isSubmitting}
+              onClick={() => setModalOpen(false)}
+            >
               Batal
             </Button>
-            <Button variant="primary" onClick={handleSubmit}>
-              {editingWallet ? 'Simpan Perubahan' : 'Tambah Dompet'}
+            <Button
+              variant="primary"
+              disabled={form.formState.isSubmitting}
+              onClick={() => void handleSubmit()}
+            >
+              {form.formState.isSubmitting
+                ? 'Menyimpan...'
+                : editingWallet
+                  ? 'Simpan Perubahan'
+                  : 'Tambah Dompet'}
             </Button>
           </>
         }

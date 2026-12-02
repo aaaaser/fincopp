@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
 
@@ -33,7 +34,7 @@ export function errorHandler(
       success: false,
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'Data masukan tidak valid.',
+        message: err.issues[0]?.message || 'Data masukan tidak valid.',
         details: err.issues.map((issue) => ({
           path: issue.path.join('.'),
           message: issue.message,
@@ -49,6 +50,50 @@ export function errorHandler(
       error: {
         code: err.code,
         message: err.message,
+      },
+    });
+    return;
+  }
+
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === 'P2002') {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'CONFLICT',
+          message: 'Data dengan nilai unik yang sama sudah terdaftar.',
+        },
+      });
+      return;
+    }
+    if (err.code === 'P2003') {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'FOREIGN_KEY_CONSTRAINT',
+          message: 'Data masih terhubung dengan catatan keuangan lain dan tidak dapat dihapus langsung.',
+        },
+      });
+      return;
+    }
+    if (err.code === 'P2025') {
+      res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Data yang diminta tidak ditemukan di database.',
+        },
+      });
+      return;
+    }
+  }
+
+  if (err instanceof Prisma.PrismaClientInitializationError) {
+    res.status(503).json({
+      success: false,
+      error: {
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'Tidak dapat terhubung ke server MySQL. Pastikan layanan MySQL 8 sedang berjalan.',
       },
     });
     return;

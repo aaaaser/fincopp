@@ -17,7 +17,7 @@ interface DeleteArchiveConfirmModalProps {
   canPermanentDelete: boolean;
   balanceImpactMessage: string;
   archiveNoticeMessage?: string;
-  onConfirm: (reason: string) => boolean | void;
+  onConfirm: (reason: string) => Promise<boolean | void> | boolean | void;
   onCancel: () => void;
 }
 
@@ -39,22 +39,39 @@ export function DeleteArchiveConfirmModal({
 }: DeleteArchiveConfirmModalProps) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setReason('');
       setError('');
+      setSubmitting(false);
     }
   }, [open, itemName]);
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
+    if (submitting) return;
     const trimmed = reason.trim();
     if (trimmed.length < 3) {
       setError('Alasan penghapusan wajib diisi minimal 3 karakter.');
       return;
     }
     setError('');
-    onConfirm(trimmed);
+    setSubmitting(true);
+    try {
+      const res = await onConfirm(trimmed);
+      if (res === false) {
+        setError('Penghapusan gagal diproses oleh server.');
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal menghapus data dari database MySQL.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -67,22 +84,24 @@ export function DeleteArchiveConfirmModal({
           : 'Konfirmasi pengarsipan data yang memiliki riwayat keuangan'
       }
       size="md"
-      onClose={onCancel}
+      onClose={() => {
+        if (!submitting) onCancel();
+      }}
       footer={
         <>
-          <Button variant="secondary" onClick={onCancel}>
+          <Button variant="secondary" disabled={submitting} onClick={onCancel}>
             Batal
           </Button>
-          <Button variant="danger" onClick={handleConfirm}>
+          <Button variant="danger" disabled={submitting} onClick={() => void handleConfirm()}>
             {canPermanentDelete ? (
               <>
                 <Trash2 className="h-3.5 w-3.5" />
-                Hapus Permanen
+                {submitting ? 'Menghapus...' : 'Hapus Permanen'}
               </>
             ) : (
               <>
                 <Archive className="h-3.5 w-3.5" />
-                Arsipkan Data
+                {submitting ? 'Mengarsipkan...' : 'Arsipkan Data'}
               </>
             )}
           </Button>
