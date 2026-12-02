@@ -76,6 +76,12 @@ export const FINCOP_SCHEMA_TABLES: PrismaTableSummary[] = [
     description: 'Riwayat cicilan/pelunasan per dompet yang memperbarui buku kas.',
   },
   {
+    tableName: 'debt_audit_logs',
+    modelName: 'DebtAuditLog',
+    module: 'Utang & Piutang',
+    description: 'Jejak audit pencatatan, pembayaran, pembatalan reversal, pengarsipan, dan pemulihan utang/piutang.',
+  },
+  {
     tableName: 'donations',
     modelName: 'Donation',
     module: 'Donasi Stream',
@@ -133,7 +139,7 @@ export const FINCOP_SCHEMA_TABLES: PrismaTableSummary[] = [
     tableName: 'savings_audit_logs',
     modelName: 'SavingsAuditLog',
     module: 'Target Tabungan',
-    description: 'Jejak audit perubahan setoran, pelepasan alokasi, perubahan status, dan konversi pembelian.',
+    description: 'Jejak audit perubahan setoran, pelepasan alokasi, perubahan status, pengarsipan, dan konversi pembelian.',
   },
 ];
 
@@ -144,8 +150,8 @@ export async function getSystemHealthStatus() {
     application: {
       name: 'FINCOP',
       subtitle: 'FINANSIAL UCOPP',
-      version: '0.4.0',
-      stage: 'UI Prototype + Skema 21 Tabel MySQL 8 (termasuk Target Tabungan / Wishlist)',
+      version: '0.5.0',
+      stage: 'UI Prototype + Skema 22 Tabel MySQL 8 (Target Tabungan, Arsip & Ledger Reversal)',
       environment: env.NODE_ENV,
       nodeVersion: process.version,
       uptimeSeconds: Math.floor(process.uptime()),

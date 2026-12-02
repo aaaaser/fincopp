@@ -215,7 +215,7 @@ export function WalletsPage() {
     debts.forEach((debt) => {
       debt.payments
         .filter((p) => p.walletId === wid)
-        .forEach((p) =>
+        .forEach((p) => {
           rows.push({
             id: p.id,
             date: p.date,
@@ -223,8 +223,18 @@ export function WalletsPage() {
             desc: debt.partyName,
             amount: p.amount,
             sign: debt.kind === 'UTANG' ? '-' : '+',
-          })
-        );
+          });
+          if (p.status === 'DIBATALKAN') {
+            rows.push({
+              id: `${p.id}-rev`,
+              date: p.cancelledAt ? p.cancelledAt.slice(0, 10) : p.date,
+              kind: debt.kind === 'UTANG' ? 'Reversal Utang' : 'Reversal Piutang',
+              desc: `${debt.partyName} (${p.cancelReason ?? 'Dibatalkan'})`,
+              amount: p.amount,
+              sign: debt.kind === 'UTANG' ? '+' : '-',
+            });
+          }
+        });
     });
 
     return rows.sort((a, b) => b.date.localeCompare(a.date));
@@ -561,9 +571,11 @@ export function WalletsPage() {
               Alokasi Target Tabungan pada Dompet Ini
             </p>
             {(() => {
-              const walletAllocs = savingsAllocations.filter(
-                (a) => a.walletId === detailWallet.id && a.allocatedAmount > 0
-              );
+              const walletAllocs = savingsAllocations.filter((a) => {
+                if (a.walletId !== detailWallet.id || a.allocatedAmount <= 0) return false;
+                const goal = savingsGoals.find((g) => g.id === a.goalId);
+                return Boolean(goal && !goal.isDeleted && goal.status !== 'DIARSIPKAN');
+              });
               if (walletAllocs.length === 0) {
                 return (
                   <p className="mt-1 text-[#787774] dark:text-[#9B9B9B]">

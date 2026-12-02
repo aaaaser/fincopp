@@ -58,11 +58,14 @@ export function QuickSearchModal({ open, onClose, navRoutes }: QuickSearchModalP
       ? sortedActiveQueue.filter((item) => item.nickname.toLowerCase().includes(q))
       : [];
     const matchedDebts = q
-      ? debts.filter((d) => d.partyName.toLowerCase().includes(q))
+      ? debts.filter((d) => !d.isDeleted && d.partyName.toLowerCase().includes(q))
       : [];
     const matchedSavings = q
       ? savingsGoals.filter(
-          (g) => g.name.toLowerCase().includes(q) || g.category.toLowerCase().includes(q)
+          (g) =>
+            !g.isDeleted &&
+            g.status !== 'DIARSIPKAN' &&
+            (g.name.toLowerCase().includes(q) || g.category.toLowerCase().includes(q))
         )
       : [];
 

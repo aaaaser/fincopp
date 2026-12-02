@@ -84,13 +84,19 @@ export function SavingsGoalFormModal({
       targetDate: '2027-03-01',
       priority: 'SEDANG' as SavingsPriority,
       notes: '',
-      status: 'AKTIF' as SavingsGoalStatus,
+      status: 'AKTIF' as Exclude<SavingsGoalStatus, 'DIARSIPKAN'>,
     },
   });
 
   useEffect(() => {
     if (!open) return;
     if (editingGoal) {
+      const editableStatus: Exclude<SavingsGoalStatus, 'DIARSIPKAN'> =
+        editingGoal.status === 'DIARSIPKAN'
+          ? editingGoal.previousStatus && editingGoal.previousStatus !== 'DIARSIPKAN'
+            ? editingGoal.previousStatus
+            : 'AKTIF'
+          : editingGoal.status;
       form.reset({
         name: editingGoal.name,
         imagePath: editingGoal.imagePath ?? '',
@@ -101,7 +107,7 @@ export function SavingsGoalFormModal({
         targetDate: editingGoal.targetDate,
         priority: editingGoal.priority,
         notes: editingGoal.notes ?? '',
-        status: editingGoal.status,
+        status: editableStatus,
       });
       setSelectedWalletIds(editingGoal.linkedWalletIds);
       setImagePreview(editingGoal.imagePath ?? '');

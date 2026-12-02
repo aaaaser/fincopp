@@ -78,10 +78,12 @@ enum LedgerClassification {
   RECURRING_PAYMENT
   TRANSFER_IN
   TRANSFER_OUT
-  DEBT_DISBURSEMENT       // Menerima pinjaman baru (uang masuk)
-  DEBT_REPAYMENT          // Membayar cicilan/pelunasan utang (uang keluar)
-  RECEIVABLE_DISBURSEMENT // Memberikan pinjaman baru (uang keluar)
-  RECEIVABLE_REPAYMENT    // Menerima pembayaran cicilan piutang (uang masuk)
+  DEBT_DISBURSEMENT             // Menerima pinjaman baru (uang masuk)
+  DEBT_REPAYMENT                // Membayar cicilan/pelunasan utang (uang keluar)
+  DEBT_REPAYMENT_REVERSAL       // Pembalik pembatalan cicilan utang (uang masuk)
+  RECEIVABLE_DISBURSEMENT       // Memberikan pinjaman baru (uang keluar)
+  RECEIVABLE_REPAYMENT          // Menerima pembayaran cicilan piutang (uang masuk)
+  RECEIVABLE_REPAYMENT_REVERSAL // Pembalik pembatalan penerimaan piutang (uang keluar)
   DONATION
 }
 
@@ -130,6 +132,7 @@ enum SavingsGoalStatus {
   CANCELLED
   COMPLETED
   PURCHASED
+  ARCHIVED
 }
 
 enum SavingsContributionStatus {
@@ -146,6 +149,23 @@ enum SavingsAuditAction {
   CONTRIBUTION_CANCELLED
   ALLOCATION_RELEASED
   GOAL_PURCHASED
+  GOAL_ARCHIVED
+  GOAL_DELETED_PERMANENT
+  GOAL_RESTORED
+}
+
+enum DebtPaymentStatus {
+  VALID
+  CANCELLED
+}
+
+enum DebtAuditAction {
+  DEBT_CREATED
+  PAYMENT_ADDED
+  PAYMENT_REVERSED
+  DEBT_ARCHIVED
+  DEBT_DELETED_PERMANENT
+  DEBT_RESTORED
 }
 
 enum BackupType {
@@ -219,6 +239,7 @@ model Wallet {
   savingsAllocations     SavingsGoalAllocation[]
   savingsContributions   SavingsContribution[]
   savingsAuditLogs       SavingsAuditLog[]
+  debtAuditLogs          DebtAuditLog[]
 
   @@index([type, isActive])
   @@map("wallets")
@@ -322,6 +343,7 @@ model Expense {
 
   category        ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   wallet          Wallet          @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  purchasedGoals  SavingsGoal[]   @relation("PurchasedSavingsGoal")
 
   @@index([transactionDate])
   @@index([categoryId])
@@ -398,15 +420,20 @@ model Debt {
   status          DebtStatus    @default(UNPAID)
   affectsCashNow  Boolean       @default(false) @map("affects_cash_now")
   notes           String?       @db.Text
-  isCancelled     Boolean       @default(false) @map("is_cancelled")
-  cancelledAt     DateTime?     @map("cancelled_at")
-  createdAt       DateTime      @default(now()) @map("created_at")
-  updatedAt       DateTime      @updatedAt @map("updated_at")
+  isCancelled     Boolean        @default(false) @map("is_cancelled")
+  cancelledAt     DateTime?      @map("cancelled_at")
+  isDeleted       Boolean        @default(false) @map("is_deleted")
+  deletedAt       DateTime?      @map("deleted_at")
+  deleteReason    String?        @map("delete_reason") @db.VarChar(500)
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
 
-  wallet          Wallet?       @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  wallet          Wallet?        @relation(fields: [walletId], references: [id], onDelete: Restrict)
   payments        DebtPayment[]
+  auditLogs       DebtAuditLog[]
 
   @@index([type, status])
+  @@index([isDeleted, type, status])
   @@index([dueDate])
   @@index([walletId])
   @@index([isCancelled])
@@ -414,21 +441,43 @@ model Debt {
 }
 
 model DebtPayment {
-  id          Int      @id @default(autoincrement())
-  debtId      Int      @map("debt_id")
-  walletId    Int      @map("wallet_id")
-  paymentDate DateTime @map("payment_date") @db.Date
-  amount      Decimal  @db.Decimal(18, 2)
-  notes       String?  @db.Text
-  createdAt   DateTime @default(now()) @map("created_at")
+  id           Int               @id @default(autoincrement())
+  debtId       Int               @map("debt_id")
+  walletId     Int               @map("wallet_id")
+  paymentDate  DateTime          @map("payment_date") @db.Date
+  amount       Decimal           @db.Decimal(18, 2)
+  notes        String?           @db.Text
+  status       DebtPaymentStatus @default(VALID)
+  cancelledAt  DateTime?         @map("cancelled_at")
+  cancelReason String?           @map("cancel_reason") @db.VarChar(500)
+  createdAt    DateTime          @default(now()) @map("created_at")
 
-  debt        Debt     @relation(fields: [debtId], references: [id], onDelete: Restrict)
-  wallet      Wallet   @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  debt         Debt              @relation(fields: [debtId], references: [id], onDelete: Restrict)
+  wallet       Wallet            @relation(fields: [walletId], references: [id], onDelete: Restrict)
 
-  @@index([debtId])
+  @@index([debtId, status])
   @@index([walletId])
   @@index([paymentDate])
   @@map("debt_payments")
+}
+
+model DebtAuditLog {
+  id             Int             @id @default(autoincrement())
+  debtId         Int?            @map("debt_id")
+  walletId       Int?            @map("wallet_id")
+  paymentId      Int?            @map("payment_id")
+  action         DebtAuditAction
+  previousAmount Decimal?        @map("previous_amount") @db.Decimal(18, 2)
+  newAmount      Decimal?        @map("new_amount") @db.Decimal(18, 2)
+  description    String          @db.VarChar(500)
+  createdAt      DateTime        @default(now()) @map("created_at")
+
+  debt           Debt?           @relation(fields: [debtId], references: [id], onDelete: SetNull)
+  wallet         Wallet?         @relation(fields: [walletId], references: [id], onDelete: Restrict)
+
+  @@index([debtId, createdAt])
+  @@index([action])
+  @@map("debt_audit_logs")
 }
 
 // ============================================================================
@@ -511,12 +560,15 @@ model CashTransaction {
   balanceAfter    Decimal              @map("balance_after") @db.Decimal(18, 2)
   referenceType   CashReferenceType    @map("reference_type")
   referenceId     Int                  @map("reference_id")
+  reversalOfId    Int?                 @unique @map("reversal_of_id")
   description     String               @db.VarChar(255)
   isVoided        Boolean              @default(false) @map("is_voided")
   voidedAt        DateTime?            @map("voided_at")
   createdAt       DateTime             @default(now()) @map("created_at")
 
   wallet          Wallet               @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  reversalOf      CashTransaction?     @relation("CashTransactionReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy      CashTransaction?     @relation("CashTransactionReversal")
 
   @@index([walletId, isVoided, transactionDate])
   @@index([classification])
@@ -576,17 +628,24 @@ model SavingsGoal {
   priority           SavingsGoalPriority   @default(MEDIUM)
   notes              String?               @db.Text
   status             SavingsGoalStatus     @default(ACTIVE)
+  previousStatus     SavingsGoalStatus?    @map("previous_status")
   purchasedExpenseId Int?                  @map("purchased_expense_id")
+  isDeleted          Boolean               @default(false) @map("is_deleted")
+  deletedAt          DateTime?             @map("deleted_at")
+  deleteReason       String?               @map("delete_reason") @db.VarChar(500)
   createdAt          DateTime              @default(now()) @map("created_at")
   updatedAt          DateTime              @updatedAt @map("updated_at")
 
+  purchasedExpense   Expense?              @relation("PurchasedSavingsGoal", fields: [purchasedExpenseId], references: [id], onDelete: Restrict)
   allocations        SavingsGoalAllocation[]
   contributions      SavingsContribution[]
   auditLogs          SavingsAuditLog[]
 
+  @@index([isDeleted, status])
   @@index([status, priority])
   @@index([category])
   @@index([targetDate])
+  @@index([purchasedExpenseId])
   @@map("savings_goals")
 }
 
@@ -629,7 +688,7 @@ model SavingsContribution {
 
 model SavingsAuditLog {
   id             Int                @id @default(autoincrement())
-  goalId         Int                @map("goal_id")
+  goalId         Int?               @map("goal_id")
   walletId       Int?               @map("wallet_id")
   contributionId Int?               @map("contribution_id")
   action         SavingsAuditAction
@@ -638,7 +697,7 @@ model SavingsAuditLog {
   description    String             @db.VarChar(500)
   createdAt      DateTime           @default(now()) @map("created_at")
 
-  goal           SavingsGoal        @relation(fields: [goalId], references: [id], onDelete: Restrict)
+  goal           SavingsGoal?       @relation(fields: [goalId], references: [id], onDelete: SetNull)
   wallet         Wallet?            @relation(fields: [walletId], references: [id], onDelete: Restrict)
 
   @@index([goalId, createdAt])

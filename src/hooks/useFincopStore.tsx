@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import {
   INITIAL_BACKUP_LOGS,
+  INITIAL_CASH_LEDGER,
   INITIAL_DEBTS,
+  INITIAL_DEBT_AUDIT_LOGS,
   INITIAL_DONATIONS,
   INITIAL_EXPENSES,
   INITIAL_INCOMES,
@@ -19,6 +21,8 @@ import {
 import type {
   AppSettingsState,
   BackupRecord,
+  CashLedgerEntry,
+  DebtAuditLog,
   DebtKind,
   DebtRecord,
   DonationRecord,
@@ -71,6 +75,8 @@ interface FincopContextValue {
   savingsAllocations: SavingsGoalAllocation[];
   savingsContributions: SavingsContribution[];
   savingsAuditLogs: SavingsAuditLog[];
+  debtAuditLogs: DebtAuditLog[];
+  cashLedger: CashLedgerEntry[];
   toasts: ToastMessage[];
   quickAddType: QuickAddAction | null;
   setQuickAddType: (action: QuickAddAction | null) => void;
@@ -112,6 +118,17 @@ interface FincopContextValue {
     debtId: string,
     payment: { date: string; amount: number; walletId: string; notes?: string }
   ) => boolean;
+  cancelDebtPayment: (debtId: string, paymentId: string, reason: string) => boolean;
+  getDebtDeletionImpact: (debtId: string) => {
+    canPermanentDelete: boolean;
+    paymentCount: number;
+    validPaymentCount: number;
+    totalPaidValid: number;
+    hasFinancialHistory: boolean;
+    balanceImpactMessage: string;
+  } | null;
+  deleteOrArchiveDebt: (debtId: string, reason: string) => boolean;
+  restoreDebt: (debtId: string) => boolean;
 
   // Donations & Queue
   addDonation: (payload: {
@@ -172,6 +189,16 @@ interface FincopContextValue {
       notes?: string;
     }
   ) => boolean;
+  getSavingsGoalDeletionImpact: (goalId: string) => {
+    canPermanentDelete: boolean;
+    contributionCount: number;
+    validContributionCount: number;
+    allocatedTotal: number;
+    hasPurchaseTransaction: boolean;
+    balanceImpactMessage: string;
+  } | null;
+  deleteOrArchiveSavingsGoal: (goalId: string, reason: string) => boolean;
+  restoreSavingsGoal: (goalId: string) => boolean;
 
   // Backup & Settings
   runManualBackup: (folderPath?: string) => void;
@@ -226,6 +253,8 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   const [savingsAuditLogs, setSavingsAuditLogs] = useState<SavingsAuditLog[]>(
     INITIAL_SAVINGS_AUDIT_LOGS
   );
+  const [debtAuditLogs, setDebtAuditLogs] = useState<DebtAuditLog[]>(INITIAL_DEBT_AUDIT_LOGS);
+  const [cashLedger, setCashLedger] = useState<CashLedgerEntry[]>(INITIAL_CASH_LEDGER);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [quickAddType, setQuickAddType] = useState<QuickAddAction | null>(null);
 
@@ -250,7 +279,9 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     (walletId: string) => {
       const reservedStatuses = new Set<SavingsGoalStatus>(['AKTIF', 'TERCAPAI', 'DITUNDA']);
       const activeGoalIds = new Set(
-        savingsGoals.filter((g) => reservedStatuses.has(g.status)).map((g) => g.id)
+        savingsGoals
+          .filter((g) => !g.isDeleted && reservedStatuses.has(g.status))
+          .map((g) => g.id)
       );
       return savingsAllocations
         .filter((a) => a.walletId === walletId && activeGoalIds.has(a.goalId))
@@ -576,6 +607,7 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       notes?: string;
     }) => {
       const id = `dbt-${Date.now()}`;
+      const now = new Date().toISOString();
       setDebts((prev) => [
         {
           id,
@@ -589,6 +621,17 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
           status: 'BELUM_LUNAS',
           notes: payload.notes,
           payments: [],
+        },
+        ...prev,
+      ]);
+      setDebtAuditLogs((prev) => [
+        {
+          id: `dal-${Date.now()}`,
+          debtId: id,
+          action: 'UTANG_DIBUAT',
+          newAmount: payload.initialAmount,
+          description: `${payload.kind === 'UTANG' ? 'Utang kepada' : 'Piutang kepada'} ${payload.partyName} sebesar ${formatRupiah(payload.initialAmount)} dicatat.`,
+          createdAt: now,
         },
         ...prev,
       ]);
@@ -606,7 +649,7 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       debtId: string,
       payment: { date: string; amount: number; walletId: string; notes?: string }
     ): boolean => {
-      const target = debts.find((d) => d.id === debtId);
+      const target = debts.find((d) => d.id === debtId && !d.isDeleted);
       if (!target) return false;
       if (payment.amount <= 0 || payment.amount > target.remainingAmount) {
         notify({
@@ -630,6 +673,10 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      const now = new Date().toISOString();
+      const paymentId = `dp-${Date.now()}`;
+      const ledgerId = `cl-${Date.now()}`;
+
       setWallets((prev) =>
         prev.map((w) => {
           if (w.id !== payment.walletId) return w;
@@ -642,6 +689,23 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
           };
         })
       );
+
+      setCashLedger((prev) => [
+        {
+          id: ledgerId,
+          date: payment.date,
+          walletId: payment.walletId,
+          direction: target.kind === 'UTANG' ? 'OUTFLOW' : 'INFLOW',
+          classification:
+            target.kind === 'UTANG' ? 'DEBT_REPAYMENT' : 'RECEIVABLE_REPAYMENT',
+          amount: payment.amount,
+          referenceType: 'DEBT_PAYMENT',
+          referenceId: paymentId,
+          description: `${target.kind === 'UTANG' ? 'Pembayaran utang ke' : 'Penerimaan piutang dari'} ${target.partyName}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
 
       setDebts((prev) =>
         prev.map((d) => {
@@ -657,8 +721,10 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
             status: nextStatus,
             payments: [
               {
-                id: `dp-${Date.now()}`,
+                id: paymentId,
                 ...payment,
+                status: 'VALID',
+                ledgerTxId: ledgerId,
               },
               ...d.payments,
             ],
@@ -666,17 +732,324 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
         })
       );
 
+      setDebtAuditLogs((prev) => [
+        {
+          id: `dal-${Date.now()}`,
+          debtId,
+          action: 'CICILAN_DIBAYAR',
+          walletId: payment.walletId,
+          newAmount: payment.amount,
+          description: `${target.kind === 'UTANG' ? 'Cicilan utang' : 'Penerimaan piutang'} ${formatRupiah(payment.amount)} (${target.partyName}) melalui ${getWalletName(payment.walletId)}.`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
       notify({
         type: 'success',
         title:
           target.kind === 'UTANG'
             ? 'Cicilan Utang Dibayar'
             : 'Pembayaran Piutang Diterima',
-        message: 'Saldo dompet dan sisa tagihan diperbarui.',
+        message: 'Saldo dompet, buku kas, dan sisa tagihan diperbarui.',
       });
       return true;
     },
-    [debts, wallets, getWalletAvailableBalance, notify]
+    [debts, wallets, getWalletAvailableBalance, getWalletName, notify]
+  );
+
+  const cancelDebtPayment = useCallback(
+    (debtId: string, paymentId: string, reason: string): boolean => {
+      const debt = debts.find((d) => d.id === debtId && !d.isDeleted);
+      if (!debt) return false;
+      const payment = debt.payments.find(
+        (p) => p.id === paymentId && (p.status ?? 'VALID') === 'VALID'
+      );
+      if (!payment) return false;
+
+      const trimmedReason = reason.trim();
+      if (trimmedReason.length < 3) {
+        notify({
+          type: 'error',
+          title: 'Alasan Pembatalan Wajib Diisi',
+          message: 'Masukkan alasan pembatalan transaksi minimal 3 karakter.',
+        });
+        return false;
+      }
+
+      // Jika PIUTANG dibatalkan penerimaannya, saldo keluar dari dompet penerima -> cek saldo tersedia
+      if (debt.kind === 'PIUTANG') {
+        const available = getWalletAvailableBalance(payment.walletId);
+        if (available < payment.amount) {
+          notify({
+            type: 'error',
+            title: 'Saldo Tersedia Tidak Mencukupi Reversal',
+            message: `Saldo tersedia ${getWalletName(payment.walletId)} (${formatRupiah(available)}) kurang untuk membalik penerimaan ${formatRupiah(payment.amount)}.`,
+          });
+          return false;
+        }
+      }
+
+      const now = new Date().toISOString();
+      const reversalLedgerId = `cl-rev-${Date.now()}`;
+
+      // Buat transaksi pembalik (reversal) tanpa menghapus cash_transactions asli
+      setCashLedger((prev) => [
+        {
+          id: reversalLedgerId,
+          date: '2026-11-18',
+          walletId: payment.walletId,
+          direction: debt.kind === 'UTANG' ? 'INFLOW' : 'OUTFLOW',
+          classification:
+            debt.kind === 'UTANG'
+              ? 'DEBT_REPAYMENT_REVERSAL'
+              : 'RECEIVABLE_REPAYMENT_REVERSAL',
+          amount: payment.amount,
+          referenceType: 'DEBT_PAYMENT',
+          referenceId: payment.id,
+          reversalOfId: payment.ledgerTxId,
+          description: `Pembalik (reversal) transaksi ${debt.kind.toLowerCase()} ${debt.partyName}: ${trimmedReason}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      setWallets((prev) =>
+        prev.map((w) => {
+          if (w.id !== payment.walletId) return w;
+          return {
+            ...w,
+            currentBalance:
+              debt.kind === 'UTANG'
+                ? w.currentBalance + payment.amount
+                : w.currentBalance - payment.amount,
+          };
+        })
+      );
+
+      setDebts((prev) =>
+        prev.map((d) => {
+          if (d.id !== debtId) return d;
+          const nextPayments = d.payments.map((p) =>
+            p.id === paymentId
+              ? {
+                  ...p,
+                  status: 'DIBATALKAN' as const,
+                  cancelledAt: now,
+                  cancelReason: trimmedReason,
+                }
+              : p
+          );
+          const nextPaid = nextPayments
+            .filter((p) => (p.status ?? 'VALID') === 'VALID')
+            .reduce((s, p) => s + p.amount, 0);
+          const nextRemaining = Math.max(0, d.initialAmount - nextPaid);
+          const nextStatus =
+            nextRemaining === 0
+              ? 'LUNAS'
+              : nextPaid > 0
+                ? 'SEBAGIAN'
+                : d.dueDate < '2026-11-18'
+                  ? 'TERLAMBAT'
+                  : 'BELUM_LUNAS';
+          return {
+            ...d,
+            paidAmount: nextPaid,
+            remainingAmount: nextRemaining,
+            status: nextStatus,
+            payments: nextPayments,
+          };
+        })
+      );
+
+      setDebtAuditLogs((prev) => [
+        {
+          id: `dal-${Date.now()}`,
+          debtId,
+          action: 'CICILAN_DIBATALKAN',
+          walletId: payment.walletId,
+          previousAmount: payment.amount,
+          newAmount: 0,
+          description: `Pembayaran ${formatRupiah(payment.amount)} (${debt.partyName}) dibatalkan dengan transaksi pembalik pada ${getWalletName(payment.walletId)}. Alasan: ${trimmedReason}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'info',
+        title: 'Transaksi Pembalik Dibuat',
+        message: `Pembayaran ${formatRupiah(payment.amount)} dibatalkan tanpa menghapus histori kas.`,
+      });
+      return true;
+    },
+    [debts, getWalletAvailableBalance, getWalletName, notify]
+  );
+
+  const getDebtDeletionImpact = useCallback(
+    (debtId: string) => {
+      const debt = debts.find((d) => d.id === debtId);
+      if (!debt) return null;
+      const paymentCount = debt.payments.length;
+      const validPayments = debt.payments.filter((p) => (p.status ?? 'VALID') === 'VALID');
+      const totalPaidValid = validPayments.reduce((s, p) => s + p.amount, 0);
+      const relatedLedgerCount = cashLedger.filter(
+        (cl) =>
+          cl.referenceType === 'DEBT_PAYMENT' &&
+          debt.payments.some((p) => p.id === cl.referenceId)
+      ).length;
+      const hasFinancialHistory =
+        paymentCount > 0 || Boolean(debt.affectsCashNow) || relatedLedgerCount > 0;
+      const canPermanentDelete = !hasFinancialHistory;
+
+      const balanceImpactMessage = canPermanentDelete
+        ? 'Tidak ada dampak terhadap saldo dompet. Catatan belum memiliki pembayaran dan akan dihapus permanen.'
+        : 'Saldo dompet tidak berubah. Data akan diarsipkan (soft delete) agar seluruh riwayat cicilan dan entri buku kas (cash_transactions) tetap utuh.';
+
+      return {
+        canPermanentDelete,
+        paymentCount,
+        validPaymentCount: validPayments.length,
+        totalPaidValid,
+        hasFinancialHistory,
+        balanceImpactMessage,
+      };
+    },
+    [debts, cashLedger]
+  );
+
+  const deleteOrArchiveDebt = useCallback(
+    (debtId: string, reason: string): boolean => {
+      const debt = debts.find((d) => d.id === debtId && !d.isDeleted);
+      const impact = getDebtDeletionImpact(debtId);
+      if (!debt || !impact) return false;
+
+      const trimmedReason = reason.trim();
+      if (trimmedReason.length < 3) {
+        notify({
+          type: 'error',
+          title: 'Alasan Penghapusan Wajib Diisi',
+          message: 'Tuliskan alasan penghapusan minimal 3 karakter.',
+        });
+        return false;
+      }
+
+      const now = new Date().toISOString();
+
+      if (impact.canPermanentDelete) {
+        setDebts((prev) => prev.filter((d) => d.id !== debtId));
+        setDebtAuditLogs((prev) => [
+          {
+            id: `dal-${Date.now()}`,
+            debtId,
+            action: 'DIHAPUS_PERMANEN',
+            previousAmount: debt.initialAmount,
+            newAmount: 0,
+            description: `${debt.kind} "${debt.partyName}" (${formatRupiah(debt.initialAmount)}) dihapus permanen tanpa riwayat pembayaran. Alasan: ${trimmedReason}`,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        notify({
+          type: 'info',
+          title: 'Catatan Dihapus Permanen',
+          message: `${debt.kind} "${debt.partyName}" berhasil dihapus karena belum memiliki riwayat transaksi.`,
+        });
+        return true;
+      }
+
+      // Soft delete -> arsipkan, pertahankan seluruh riwayat cicilan & cash_transactions
+      setDebts((prev) =>
+        prev.map((d) =>
+          d.id === debtId
+            ? {
+                ...d,
+                isDeleted: true,
+                deletedAt: now,
+                deleteReason: trimmedReason,
+              }
+            : d
+        )
+      );
+
+      setDebtAuditLogs((prev) => [
+        {
+          id: `dal-${Date.now()}`,
+          debtId,
+          action: 'DIARSIPKAN',
+          previousAmount: debt.remainingAmount,
+          newAmount: debt.remainingAmount,
+          description: `${debt.kind} "${debt.partyName}" diarsipkan (soft delete, ${impact.paymentCount} riwayat cicilan dipertahankan). Alasan: ${trimmedReason}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'info',
+        title: 'Catatan Diarsipkan',
+        message: `${debt.kind} "${debt.partyName}" dipindahkan ke Arsip; riwayat cicilan & buku kas tetap tersimpan.`,
+      });
+      return true;
+    },
+    [debts, getDebtDeletionImpact, notify]
+  );
+
+  const restoreDebt = useCallback(
+    (debtId: string): boolean => {
+      const debt = debts.find((d) => d.id === debtId && d.isDeleted);
+      if (!debt) return false;
+
+      const now = new Date().toISOString();
+      const validPaid = debt.payments
+        .filter((p) => (p.status ?? 'VALID') === 'VALID')
+        .reduce((s, p) => s + p.amount, 0);
+      const nextRemaining = Math.max(0, debt.initialAmount - validPaid);
+      const nextStatus =
+        nextRemaining === 0
+          ? 'LUNAS'
+          : validPaid > 0
+            ? 'SEBAGIAN'
+            : debt.dueDate < '2026-11-18'
+              ? 'TERLAMBAT'
+              : 'BELUM_LUNAS';
+
+      setDebts((prev) =>
+        prev.map((d) =>
+          d.id === debtId
+            ? {
+                ...d,
+                isDeleted: false,
+                deletedAt: undefined,
+                deleteReason: undefined,
+                paidAmount: validPaid,
+                remainingAmount: nextRemaining,
+                status: nextStatus,
+              }
+            : d
+        )
+      );
+
+      setDebtAuditLogs((prev) => [
+        {
+          id: `dal-${Date.now()}`,
+          debtId,
+          action: 'DIPULIHKAN',
+          newAmount: nextRemaining,
+          description: `${debt.kind} "${debt.partyName}" dipulihkan dari arsip dengan status ${nextStatus} dan sisa ${formatRupiah(nextRemaining)}.`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'success',
+        title: 'Catatan Dipulihkan',
+        message: `${debt.kind} "${debt.partyName}" kembali aktif di daftar utama.`,
+      });
+      return true;
+    },
+    [debts, notify]
   );
 
   // --- Donations & Queue ---
@@ -1620,10 +1993,18 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
         )
       );
 
-      // 4. Tandai target SUDAH_DIBELI
+      // 4. Tandai target SUDAH_DIBELI + simpan referensi transaksi pembelian
+      const primaryExpenseId = newExpenses[0]?.id;
       setSavingsGoals((prev) =>
         prev.map((g) =>
-          g.id === goalId ? { ...g, status: 'SUDAH_DIBELI', updatedAt: now } : g
+          g.id === goalId
+            ? {
+                ...g,
+                status: 'SUDAH_DIBELI',
+                purchasedExpenseId: primaryExpenseId,
+                updatedAt: now,
+              }
+            : g
         )
       );
 
@@ -1657,6 +2038,278 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       wallets,
       getWalletAvailableBalance,
       getWalletName,
+      notify,
+    ]
+  );
+
+  const getSavingsGoalDeletionImpact = useCallback(
+    (goalId: string) => {
+      const goal = savingsGoals.find((g) => g.id === goalId);
+      if (!goal) return null;
+      const contribs = savingsContributions.filter((c) => c.goalId === goalId);
+      const validContribs = contribs.filter((c) => c.status === 'VALID');
+      const allocatedTotal = savingsAllocations
+        .filter((a) => a.goalId === goalId)
+        .reduce((s, a) => s + a.allocatedAmount, 0);
+      const hasPurchaseTransaction =
+        Boolean(goal.purchasedExpenseId) || goal.status === 'SUDAH_DIBELI';
+      const canPermanentDelete = contribs.length === 0 && !hasPurchaseTransaction;
+
+      let balanceImpactMessage = '';
+      if (canPermanentDelete) {
+        balanceImpactMessage =
+          'Tidak ada dampak terhadap saldo aktual maupun saldo tersedia dompet. Target belum memiliki setoran atau transaksi pembelian dan akan dihapus permanen.';
+      } else if (hasPurchaseTransaction) {
+        balanceImpactMessage =
+          'Target akan diarsipkan. Saldo dompet tidak berubah dan hubungan dengan transaksi pengeluaran pembelian tetap dipertahankan.';
+      } else if (allocatedTotal > 0) {
+        balanceImpactMessage = `Alokasi dana aktif sebesar ${formatRupiah(allocatedTotal)} akan dilepaskan dan kembali ke saldo tersedia dompet. Saldo aktual dompet tidak berubah dan riwayat setoran tetap tersimpan.`;
+      } else {
+        balanceImpactMessage =
+          'Target akan diarsipkan (soft delete). Seluruh riwayat setoran tetap dipertahankan dan saldo dompet tidak berubah.';
+      }
+
+      return {
+        canPermanentDelete,
+        contributionCount: contribs.length,
+        validContributionCount: validContribs.length,
+        allocatedTotal,
+        hasPurchaseTransaction,
+        balanceImpactMessage,
+      };
+    },
+    [savingsGoals, savingsContributions, savingsAllocations]
+  );
+
+  const deleteOrArchiveSavingsGoal = useCallback(
+    (goalId: string, reason: string): boolean => {
+      const goal = savingsGoals.find((g) => g.id === goalId && !g.isDeleted);
+      const impact = getSavingsGoalDeletionImpact(goalId);
+      if (!goal || !impact) return false;
+
+      const trimmedReason = reason.trim();
+      if (trimmedReason.length < 3) {
+        notify({
+          type: 'error',
+          title: 'Alasan Penghapusan Wajib Diisi',
+          message: 'Tuliskan alasan penghapusan minimal 3 karakter.',
+        });
+        return false;
+      }
+
+      const now = new Date().toISOString();
+
+      if (impact.canPermanentDelete) {
+        setSavingsGoals((prev) => prev.filter((g) => g.id !== goalId));
+        setSavingsAllocations((prev) => prev.filter((a) => a.goalId !== goalId));
+        setSavingsAuditLogs((prev) => [
+          {
+            id: `sal-${Date.now()}`,
+            goalId,
+            action: 'TARGET_DIHAPUS',
+            previousAmount: goal.targetAmount,
+            newAmount: 0,
+            description: `Target "${goal.name}" dihapus permanen (0 setoran). Alasan: ${trimmedReason}`,
+            createdAt: now,
+          },
+          ...prev,
+        ]);
+        notify({
+          type: 'info',
+          title: 'Target Dihapus Permanen',
+          message: `"${goal.name}" dihapus permanen karena belum memiliki setoran.`,
+        });
+        return true;
+      }
+
+      // Soft delete -> lepaskan alokasi aktif, pertahankan riwayat setoran & relasi pembelian
+      if (impact.allocatedTotal > 0) {
+        setSavingsAllocations((prev) =>
+          prev.map((a) =>
+            a.goalId === goalId ? { ...a, allocatedAmount: 0, updatedAt: now } : a
+          )
+        );
+      }
+
+      setSavingsGoals((prev) =>
+        prev.map((g) =>
+          g.id === goalId
+            ? {
+                ...g,
+                previousStatus: g.status === 'DIARSIPKAN' ? g.previousStatus ?? 'AKTIF' : g.status,
+                status: 'DIARSIPKAN',
+                isDeleted: true,
+                deletedAt: now,
+                deleteReason: trimmedReason,
+                updatedAt: now,
+              }
+            : g
+        )
+      );
+
+      setSavingsAuditLogs((prev) => [
+        ...(impact.allocatedTotal > 0
+          ? [
+              {
+                id: `sal-rel-${Date.now()}`,
+                goalId,
+                action: 'ALOKASI_DILEPAS' as const,
+                previousAmount: impact.allocatedTotal,
+                newAmount: 0,
+                description: `Alokasi aktif ${formatRupiah(impact.allocatedTotal)} dilepaskan kembali ke saldo tersedia sebelum pengarsipan.`,
+                createdAt: now,
+              },
+            ]
+          : []),
+        {
+          id: `sal-${Date.now() + 1}`,
+          goalId,
+          action: 'TARGET_DIARSIPKAN' as const,
+          previousAmount: impact.allocatedTotal,
+          newAmount: 0,
+          description: `Target "${goal.name}" diarsipkan (${impact.contributionCount} riwayat setoran dipertahankan). Alasan: ${trimmedReason}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'info',
+        title: 'Target Tabungan Diarsipkan',
+        message:
+          impact.allocatedTotal > 0
+            ? `"${goal.name}" diarsipkan dan ${formatRupiah(impact.allocatedTotal)} kembali ke saldo tersedia.`
+            : `"${goal.name}" dipindahkan ke Arsip tanpa menghapus riwayat keuangan.`,
+      });
+      return true;
+    },
+    [savingsGoals, getSavingsGoalDeletionImpact, notify]
+  );
+
+  const restoreSavingsGoal = useCallback(
+    (goalId: string): boolean => {
+      const goal = savingsGoals.find(
+        (g) => g.id === goalId && (g.isDeleted || g.status === 'DIARSIPKAN')
+      );
+      if (!goal) return false;
+
+      const restoredStatus: SavingsGoalStatus =
+        goal.previousStatus && goal.previousStatus !== 'DIARSIPKAN'
+          ? goal.previousStatus
+          : 'AKTIF';
+      const needsActiveReservation =
+        restoredStatus === 'AKTIF' ||
+        restoredStatus === 'TERCAPAI' ||
+        restoredStatus === 'DITUNDA';
+
+      const validContribs = savingsContributions.filter(
+        (c) => c.goalId === goalId && c.status === 'VALID'
+      );
+      const requiredByWallet = new Map<string, number>();
+      if (needsActiveReservation) {
+        validContribs.forEach((c) => {
+          requiredByWallet.set(
+            c.walletId,
+            (requiredByWallet.get(c.walletId) ?? 0) + c.amount
+          );
+        });
+      }
+
+      // Validasi saldo tersedia & status aktif dompet sebelum memulihkan alokasi
+      for (const [wid, requiredAmt] of requiredByWallet.entries()) {
+        const wallet = wallets.find((w) => w.id === wid);
+        if (!wallet || !wallet.isActive) {
+          notify({
+            type: 'error',
+            title: 'Pemulihan Target Ditolak',
+            message: `Dompet sumber "${wallet?.name ?? wid}" berstatus nonaktif sehingga alokasi ${formatRupiah(requiredAmt)} tidak dapat dicadangkan kembali.`,
+          });
+          return false;
+        }
+        const available = getWalletAvailableBalance(wid);
+        if (available < requiredAmt) {
+          notify({
+            type: 'error',
+            title: 'Saldo Tersedia Tidak Mencukupi untuk Pemulihan',
+            message: `Target membutuhkan alokasi ulang ${formatRupiah(requiredAmt)} di ${wallet.name}, namun saldo tersedia hanya ${formatRupiah(available)}.`,
+          });
+          return false;
+        }
+      }
+
+      const now = new Date().toISOString();
+
+      if (needsActiveReservation && requiredByWallet.size > 0) {
+        setSavingsAllocations((prev) => {
+          const next = prev.map((a) => {
+            if (a.goalId !== goalId) return a;
+            const req = requiredByWallet.get(a.walletId) ?? 0;
+            return { ...a, allocatedAmount: req, updatedAt: now };
+          });
+          requiredByWallet.forEach((req, wid) => {
+            if (!next.some((a) => a.goalId === goalId && a.walletId === wid)) {
+              next.push({
+                id: `sga-${Date.now()}-${wid}`,
+                goalId,
+                walletId: wid,
+                allocatedAmount: req,
+                createdAt: now,
+                updatedAt: now,
+              });
+            }
+          });
+          return next;
+        });
+      }
+
+      setSavingsGoals((prev) =>
+        prev.map((g) =>
+          g.id === goalId
+            ? {
+                ...g,
+                status: restoredStatus,
+                isDeleted: false,
+                deletedAt: undefined,
+                deleteReason: undefined,
+                previousStatus: undefined,
+                updatedAt: now,
+              }
+            : g
+        )
+      );
+
+      const totalReallocated = Array.from(requiredByWallet.values()).reduce(
+        (s, n) => s + n,
+        0
+      );
+
+      setSavingsAuditLogs((prev) => [
+        {
+          id: `sal-${Date.now()}`,
+          goalId,
+          action: 'TARGET_DIPULIHKAN',
+          newAmount: totalReallocated,
+          description: `Target "${goal.name}" dipulihkan dari arsip ke status ${restoredStatus}.${totalReallocated > 0 ? ` Alokasi ${formatRupiah(totalReallocated)} divalidasi dan dicadangkan kembali.` : ''}`,
+          createdAt: now,
+        },
+        ...prev,
+      ]);
+
+      notify({
+        type: 'success',
+        title: 'Target Tabungan Dipulihkan',
+        message:
+          totalReallocated > 0
+            ? `"${goal.name}" aktif kembali dan alokasi ${formatRupiah(totalReallocated)} dicadangkan.`
+            : `"${goal.name}" berhasil dipulihkan dari Arsip.`,
+      });
+      return true;
+    },
+    [
+      savingsGoals,
+      savingsContributions,
+      wallets,
+      getWalletAvailableBalance,
       notify,
     ]
   );
@@ -1724,6 +2377,8 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     setSavingsAllocations(INITIAL_SAVINGS_ALLOCATIONS);
     setSavingsContributions(INITIAL_SAVINGS_CONTRIBUTIONS);
     setSavingsAuditLogs(INITIAL_SAVINGS_AUDIT_LOGS);
+    setDebtAuditLogs(INITIAL_DEBT_AUDIT_LOGS);
+    setCashLedger(INITIAL_CASH_LEDGER);
     notify({
       type: 'info',
       title: 'Data Dummy Direset',
@@ -1750,6 +2405,8 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     savingsAllocations,
     savingsContributions,
     savingsAuditLogs,
+    debtAuditLogs,
+    cashLedger,
     toasts,
     quickAddType,
     setQuickAddType,
@@ -1771,6 +2428,10 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     addTransfer,
     addDebt,
     addDebtPayment,
+    cancelDebtPayment,
+    getDebtDeletionImpact,
+    deleteOrArchiveDebt,
+    restoreDebt,
     addDonation,
     startQueueMatch,
     completeOneMatch,
@@ -1786,6 +2447,9 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     editSavingsContribution,
     cancelSavingsContribution,
     markGoalAsPurchased,
+    getSavingsGoalDeletionImpact,
+    deleteOrArchiveSavingsGoal,
+    restoreSavingsGoal,
     runManualBackup,
     runSimulatedRestore,
     updateSettings,

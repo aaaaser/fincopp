@@ -1,4 +1,5 @@
 import {
+  Archive,
   ArrowLeft,
   CalendarClock,
   CheckCircle2,
@@ -6,10 +7,12 @@ import {
   Pencil,
   PlayCircle,
   Plus,
+  Receipt,
   RotateCcw,
   ShoppingBag,
   Sparkles,
   Target,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -17,6 +20,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { SavingsGrowthChart } from '../../components/charts/SavingsGrowthChart';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { DateRangePicker } from '../../components/common/DateRangePicker';
+import { DeleteArchiveConfirmModal } from '../../components/common/DeleteArchiveConfirmModal';
 import { EmptyState } from '../../components/common/EmptyState';
 import { FilterDropdown } from '../../components/common/FilterDropdown';
 import { PageHeader } from '../../components/common/PageHeader';
@@ -44,12 +48,16 @@ export function SavingsGoalDetailPage() {
     savingsAllocations,
     savingsContributions,
     savingsAuditLogs,
+    expenses,
     wallets,
     getGoalProgress,
     getWalletName,
     getWalletAvailableBalance,
     updateSavingsGoalStatus,
     cancelSavingsContribution,
+    getSavingsGoalDeletionImpact,
+    deleteOrArchiveSavingsGoal,
+    restoreSavingsGoal,
   } = useFincopStore();
 
   const goal = useMemo(
@@ -68,10 +76,16 @@ export function SavingsGoalDetailPage() {
   const [completeGoalConfirmOpen, setCompleteGoalConfirmOpen] = useState(false);
   const [cancelContribTarget, setCancelContribTarget] =
     useState<SavingsContribution | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const [contribStartDate, setContribStartDate] = useState('');
   const [contribEndDate, setContribEndDate] = useState('');
   const [contribWalletFilter, setContribWalletFilter] = useState('ALL');
+
+  const deleteImpact = useMemo(
+    () => (goal ? getSavingsGoalDeletionImpact(goal.id) : null),
+    [goal, getSavingsGoalDeletionImpact]
+  );
 
   if (!goal) {
     return (
@@ -83,7 +97,7 @@ export function SavingsGoalDetailPage() {
         <EmptyState
           icon={Target}
           title="Target Tabungan Tidak Ditemukan"
-          description="Target yang Anda cari mungkin tidak tersedia pada data simulasi saat ini."
+          description="Target yang Anda cari mungkin sudah dihapus permanen atau tidak tersedia pada data simulasi saat ini."
           actionLabel="Kembali ke Daftar Target"
           onAction={() => navigate('/target-tabungan')}
         />
@@ -94,6 +108,10 @@ export function SavingsGoalDetailPage() {
   const progress = getGoalProgress(goal.id)!;
   const statusMeta = SAVINGS_STATUS_META[goal.status];
   const prioMeta = SAVINGS_PRIORITY_META[goal.priority];
+  const isArchived = Boolean(goal.isDeleted) || goal.status === 'DIARSIPKAN';
+  const linkedPurchaseExpense = goal.purchasedExpenseId
+    ? expenses.find((e) => e.id === goal.purchasedExpenseId) ?? null
+    : null;
 
   const goalAllocs = savingsAllocations.filter((a) => a.goalId === goal.id);
   const walletCards = Array.from(
@@ -126,6 +144,7 @@ export function SavingsGoalDetailPage() {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const isClosed =
+    isArchived ||
     goal.status === 'DIBATALKAN' ||
     goal.status === 'SELESAI' ||
     goal.status === 'SUDAH_DIBELI';
@@ -143,76 +162,154 @@ export function SavingsGoalDetailPage() {
         title={goal.name}
         subtitle={`${goal.category} · Mulai ${formatTanggalSingkat(goal.startDate)} · Target ${formatTanggalSingkat(goal.targetDate)}`}
         actions={
-          <>
-            {!isClosed ? (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  setEditingContrib(null);
-                  setContribDefaultWalletId(goal.linkedWalletIds[0]);
-                  setContribOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Tambah Setoran
-              </Button>
-            ) : null}
-            <Button variant="secondary" size="sm" onClick={() => setEditGoalOpen(true)}>
-              <Pencil className="h-3.5 w-3.5" />
-              Edit Target
+          isArchived ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => restoreSavingsGoal(goal.id)}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Pulihkan Target
             </Button>
-            {goal.status === 'AKTIF' || goal.status === 'TERCAPAI' ? (
-              <Button variant="secondary" size="sm" onClick={() => setPurchaseOpen(true)}>
-                <ShoppingBag className="h-3.5 w-3.5 text-[#E87932]" />
-                Tandai Sudah Dibeli
+          ) : (
+            <>
+              {!isClosed ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setEditingContrib(null);
+                    setContribDefaultWalletId(goal.linkedWalletIds[0]);
+                    setContribOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Setoran
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="sm" onClick={() => setEditGoalOpen(true)}>
+                <Pencil className="h-3.5 w-3.5" />
+                Edit Target
               </Button>
-            ) : null}
-            {!isClosed ? (
+              {goal.status === 'AKTIF' || goal.status === 'TERCAPAI' ? (
+                <Button variant="secondary" size="sm" onClick={() => setPurchaseOpen(true)}>
+                  <ShoppingBag className="h-3.5 w-3.5 text-[#E87932]" />
+                  Tandai Sudah Dibeli
+                </Button>
+              ) : null}
+              {!isClosed ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setCompleteGoalConfirmOpen(true)}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#448361]" />
+                  Tandai Selesai
+                </Button>
+              ) : null}
+              {goal.status === 'AKTIF' ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => updateSavingsGoalStatus(goal.id, 'DITUNDA')}
+                >
+                  <PauseCircle className="h-3.5 w-3.5 text-[#CB912F]" />
+                  Tunda
+                </Button>
+              ) : goal.status === 'DITUNDA' ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => updateSavingsGoalStatus(goal.id, 'AKTIF')}
+                >
+                  <PlayCircle className="h-3.5 w-3.5 text-[#448361]" />
+                  Aktifkan
+                </Button>
+              ) : null}
+              {!isClosed ? (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => setCancelGoalConfirmOpen(true)}
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Batalkan
+                </Button>
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => setCompleteGoalConfirmOpen(true)}
+                className="border-[#D44C47]/40 text-[#D44C47] hover:bg-[#D44C47]/10"
+                onClick={() => setDeleteConfirmOpen(true)}
               >
-                <CheckCircle2 className="h-3.5 w-3.5 text-[#448361]" />
-                Tandai Selesai
+                <Trash2 className="h-3.5 w-3.5" />
+                Hapus
               </Button>
-            ) : null}
-            {goal.status === 'AKTIF' ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => updateSavingsGoalStatus(goal.id, 'DITUNDA')}
-              >
-                <PauseCircle className="h-3.5 w-3.5 text-[#CB912F]" />
-                Tunda
-              </Button>
-            ) : goal.status === 'DITUNDA' ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => updateSavingsGoalStatus(goal.id, 'AKTIF')}
-              >
-                <PlayCircle className="h-3.5 w-3.5 text-[#448361]" />
-                Aktifkan
-              </Button>
-            ) : null}
-            {!isClosed ? (
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => setCancelGoalConfirmOpen(true)}
-              >
-                <XCircle className="h-3.5 w-3.5" />
-                Batalkan
-              </Button>
-            ) : null}
-          </>
+            </>
+          )
         }
       />
 
+      {/* Banner Arsip */}
+      {isArchived ? (
+        <div className="flex flex-col justify-between gap-3 rounded-[2px] border border-[#CB912F]/40 bg-[#CB912F]/10 px-4 py-3.5 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-2.5">
+            <Archive className="mt-0.5 h-4 w-4 shrink-0 text-[#CB912F]" />
+            <div>
+              <p className="text-[14px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+                Target Ini Berada di Arsip
+              </p>
+              <p className="mt-0.5 text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+                Diarsipkan pada {goal.deletedAt ? formatWaktuSingkat(goal.deletedAt) : '-'} · Alasan:{' '}
+                <strong className="text-[#252525] dark:text-[#E6E6E6]">
+                  {goal.deleteReason || '-'}
+                </strong>
+              </p>
+              <p className="mt-0.5 text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+                Alokasi aktif telah dilepaskan ke saldo tersedia dompet. Riwayat setoran tetap tersimpan dan target dapat dipulihkan jika saldo tersedia mencukupi.
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => restoreSavingsGoal(goal.id)}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Pulihkan Target
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Banner Transaksi Pembelian Terkait */}
+      {linkedPurchaseExpense ? (
+        <div className="flex flex-col justify-between gap-2 rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-3 dark:border-[#343434] dark:bg-[#202020] sm:flex-row sm:items-center">
+          <div className="flex items-center gap-2.5 text-[13px]">
+            <Receipt className="h-4 w-4 shrink-0 text-[#448361]" />
+            <div>
+              <span className="font-medium text-[#252525] dark:text-[#E6E6E6]">
+                Terhubung ke Transaksi Pengeluaran:{' '}
+              </span>
+              <span className="text-[#787774] dark:text-[#9B9B9B]">
+                {linkedPurchaseExpense.title} ({formatTanggalSingkat(linkedPurchaseExpense.date)}) ·{' '}
+              </span>
+              <span className="font-mono font-semibold text-[#D44C47]">
+                {formatRupiah(linkedPurchaseExpense.amount)}
+              </span>
+            </div>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate('/pengeluaran')}
+          >
+            Lihat di Pengeluaran
+          </Button>
+        </div>
+      ) : null}
+
       {/* Banner Target Tercapai */}
-      {goal.status === 'TERCAPAI' ? (
+      {!isArchived && goal.status === 'TERCAPAI' ? (
         <div className="flex flex-col justify-between gap-3 rounded-[2px] border border-[#448361]/40 bg-[#448361]/10 px-4 py-3.5 sm:flex-row sm:items-center">
           <div className="flex items-start gap-2.5">
             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#448361]" />
@@ -508,11 +605,13 @@ export function SavingsGoalDetailPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge
                   tone={
-                    log.action === 'SETORAN_DIBATALKAN'
+                    log.action === 'SETORAN_DIBATALKAN' || log.action === 'TARGET_DIHAPUS'
                       ? 'danger'
-                      : log.action === 'BARANG_DIBELI'
-                        ? 'success'
-                        : 'neutral'
+                      : log.action === 'TARGET_DIARSIPKAN'
+                        ? 'warning'
+                        : log.action === 'BARANG_DIBELI' || log.action === 'TARGET_DIPULIHKAN'
+                          ? 'success'
+                          : 'neutral'
                   }
                 >
                   {SAVINGS_AUDIT_ACTION_LABELS[log.action]}
@@ -529,7 +628,7 @@ export function SavingsGoalDetailPage() {
 
       {/* Modals */}
       <SavingsGoalFormModal
-        open={editGoalOpen}
+        open={editGoalOpen && !isArchived}
         editingGoal={goal}
         onClose={() => setEditGoalOpen(false)}
       />
@@ -590,6 +689,36 @@ export function SavingsGoalDetailPage() {
           setCancelGoalConfirmOpen(false);
         }}
         onCancel={() => setCancelGoalConfirmOpen(false)}
+      />
+
+      <DeleteArchiveConfirmModal
+        open={deleteConfirmOpen && Boolean(deleteImpact)}
+        title="Hapus Target Tabungan?"
+        itemName={goal.name}
+        relatedAmountLabel="Nominal Target"
+        relatedAmountValue={formatRupiah(goal.targetAmount)}
+        secondaryAmountLabel="Alokasi Dana Aktif"
+        secondaryAmountValue={formatRupiah(deleteImpact?.allocatedTotal ?? 0)}
+        historyCountLabel="Riwayat Setoran"
+        historyCount={deleteImpact?.contributionCount ?? 0}
+        canPermanentDelete={Boolean(deleteImpact?.canPermanentDelete)}
+        balanceImpactMessage={deleteImpact?.balanceImpactMessage ?? ''}
+        archiveNoticeMessage={
+          deleteImpact?.hasPurchaseTransaction
+            ? 'Target ini sudah terhubung dengan transaksi pengeluaran pembelian. Target akan diarsipkan (soft delete) agar histori transaksi tetap valid.'
+            : 'Target ini sudah memiliki riwayat setoran sehingga tidak dapat dihapus permanen. Alokasi dana aktif akan dilepaskan kembali ke saldo tersedia sebelum target dipindahkan ke Arsip.'
+        }
+        onConfirm={(reason) => {
+          const isPermanent = Boolean(deleteImpact?.canPermanentDelete);
+          const ok = deleteOrArchiveSavingsGoal(goal.id, reason);
+          if (ok) {
+            setDeleteConfirmOpen(false);
+            if (isPermanent) {
+              navigate('/target-tabungan');
+            }
+          }
+        }}
+        onCancel={() => setDeleteConfirmOpen(false)}
       />
     </div>
   );

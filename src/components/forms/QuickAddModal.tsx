@@ -96,7 +96,10 @@ export function QuickAddModal() {
   const secondWalletId = wallets[1]?.id ?? defaultWalletId;
   const todayStr = '2026-11-18';
   const eligibleGoals = savingsGoals.filter(
-    (g) => g.status === 'AKTIF' || g.status === 'TERCAPAI' || g.status === 'DITUNDA'
+    (g) =>
+      !g.isDeleted &&
+      g.status !== 'DIARSIPKAN' &&
+      (g.status === 'AKTIF' || g.status === 'TERCAPAI' || g.status === 'DITUNDA')
   );
   const defaultGoalId = eligibleGoals[0]?.id ?? '';
 

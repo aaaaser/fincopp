@@ -78,6 +78,7 @@ export interface WalletTransfer {
 
 export type DebtKind = 'UTANG' | 'PIUTANG';
 export type DebtStatus = 'BELUM_LUNAS' | 'SEBAGIAN' | 'LUNAS' | 'TERLAMBAT';
+export type DebtPaymentStatus = 'VALID' | 'DIBATALKAN';
 
 export interface DebtPaymentItem {
   id: string;
@@ -85,6 +86,10 @@ export interface DebtPaymentItem {
   amount: number;
   walletId: string;
   notes?: string;
+  status?: DebtPaymentStatus;
+  cancelledAt?: string;
+  cancelReason?: string;
+  ledgerTxId?: string;
 }
 
 export interface DebtRecord {
@@ -99,6 +104,48 @@ export interface DebtRecord {
   status: DebtStatus;
   notes?: string;
   payments: DebtPaymentItem[];
+  affectsCashNow?: boolean;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deleteReason?: string;
+}
+
+export type DebtAuditAction =
+  | 'UTANG_DIBUAT'
+  | 'CICILAN_DIBAYAR'
+  | 'CICILAN_DIBATALKAN'
+  | 'DIARSIPKAN'
+  | 'DIHAPUS_PERMANEN'
+  | 'DIPULIHKAN';
+
+export interface DebtAuditLog {
+  id: string;
+  debtId: string;
+  action: DebtAuditAction;
+  walletId?: string;
+  previousAmount?: number;
+  newAmount?: number;
+  description: string;
+  createdAt: string;
+}
+
+export interface CashLedgerEntry {
+  id: string;
+  date: string;
+  walletId: string;
+  direction: 'INFLOW' | 'OUTFLOW';
+  classification:
+    | 'DEBT_REPAYMENT'
+    | 'DEBT_REPAYMENT_REVERSAL'
+    | 'RECEIVABLE_REPAYMENT'
+    | 'RECEIVABLE_REPAYMENT_REVERSAL'
+    | 'SAVINGS_PURCHASE';
+  amount: number;
+  referenceType: 'DEBT_PAYMENT' | 'SAVINGS_PURCHASE';
+  referenceId: string;
+  reversalOfId?: string;
+  description: string;
+  createdAt: string;
 }
 
 export type StreamPlatform = 'TikTok' | 'YouTube' | 'Lainnya';
@@ -203,7 +250,8 @@ export type SavingsGoalStatus =
   | 'DITUNDA'
   | 'DIBATALKAN'
   | 'SELESAI'
-  | 'SUDAH_DIBELI';
+  | 'SUDAH_DIBELI'
+  | 'DIARSIPKAN';
 
 export interface SavingsGoal {
   id: string;
@@ -218,6 +266,11 @@ export interface SavingsGoal {
   notes?: string;
   status: SavingsGoalStatus;
   linkedWalletIds: string[];
+  purchasedExpenseId?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deleteReason?: string;
+  previousStatus?: SavingsGoalStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -253,7 +306,10 @@ export type SavingsAuditAction =
   | 'SETORAN_DIUBAH'
   | 'SETORAN_DIBATALKAN'
   | 'ALOKASI_DILEPAS'
-  | 'BARANG_DIBELI';
+  | 'BARANG_DIBELI'
+  | 'TARGET_DIARSIPKAN'
+  | 'TARGET_DIPULIHKAN'
+  | 'TARGET_DIHAPUS';
 
 export interface SavingsAuditLog {
   id: string;

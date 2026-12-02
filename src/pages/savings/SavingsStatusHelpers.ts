@@ -26,6 +26,7 @@ export const SAVINGS_STATUS_META: Record<
   DIBATALKAN: { label: 'Dibatalkan', tone: 'danger' },
   SELESAI: { label: 'Selesai', tone: 'success' },
   SUDAH_DIBELI: { label: 'Sudah Dibeli', tone: 'success' },
+  DIARSIPKAN: { label: 'Diarsipkan', tone: 'neutral' },
 };
 
 export const SAVINGS_PRIORITY_META: Record<
@@ -46,4 +47,7 @@ export const SAVINGS_AUDIT_ACTION_LABELS: Record<SavingsAuditAction, string> = {
   SETORAN_DIBATALKAN: 'Setoran Dibatalkan',
   ALOKASI_DILEPAS: 'Alokasi Dilepas',
   BARANG_DIBELI: 'Barang Dibeli',
+  TARGET_DIARSIPKAN: 'Diarsipkan',
+  TARGET_DIPULIHKAN: 'Dipulihkan',
+  TARGET_DIHAPUS: 'Dihapus Permanen',
 };

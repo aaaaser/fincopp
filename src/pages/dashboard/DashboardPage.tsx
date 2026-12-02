@@ -73,7 +73,7 @@ export function DashboardPage() {
   const totalUtang = useMemo(
     () =>
       debts
-        .filter((d) => d.kind === 'UTANG' && d.status !== 'LUNAS')
+        .filter((d) => !d.isDeleted && d.kind === 'UTANG' && d.status !== 'LUNAS')
         .reduce((sum, d) => sum + d.remainingAmount, 0),
     [debts]
   );
@@ -81,7 +81,7 @@ export function DashboardPage() {
   const totalPiutang = useMemo(
     () =>
       debts
-        .filter((d) => d.kind === 'PIUTANG' && d.status !== 'LUNAS')
+        .filter((d) => !d.isDeleted && d.kind === 'PIUTANG' && d.status !== 'LUNAS')
         .reduce((sum, d) => sum + d.remainingAmount, 0),
     [debts]
   );
@@ -157,7 +157,7 @@ export function DashboardPage() {
   const activeDebts = useMemo(
     () =>
       debts
-        .filter((d) => d.status !== 'LUNAS')
+        .filter((d) => !d.isDeleted && d.status !== 'LUNAS')
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
         .slice(0, 5),
     [debts]
@@ -219,14 +219,14 @@ export function DashboardPage() {
         <StatCard
           label="Total Utang Berjalan"
           value={formatRupiah(totalUtang)}
-          helperText={`${debts.filter((d) => d.kind === 'UTANG' && d.status !== 'LUNAS').length} kewajiban aktif`}
+          helperText={`${debts.filter((d) => !d.isDeleted && d.kind === 'UTANG' && d.status !== 'LUNAS').length} kewajiban aktif`}
           icon={HandCoins}
           tone="danger"
         />
         <StatCard
           label="Total Piutang Berjalan"
           value={formatRupiah(totalPiutang)}
-          helperText={`${debts.filter((d) => d.kind === 'PIUTANG' && d.status !== 'LUNAS').length} tagihan ke pihak lain`}
+          helperText={`${debts.filter((d) => !d.isDeleted && d.kind === 'PIUTANG' && d.status !== 'LUNAS').length} tagihan ke pihak lain`}
           icon={HandCoins}
           tone="warning"
         />
@@ -527,7 +527,12 @@ export function DashboardPage() {
         </div>
         <div className="grid grid-cols-1 divide-y divide-[#E9E9E7] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-[#343434]">
           {savingsGoals
-            .filter((g) => g.status === 'AKTIF' || g.status === 'TERCAPAI' || g.status === 'DITUNDA')
+            .filter(
+              (g) =>
+                !g.isDeleted &&
+                g.status !== 'DIARSIPKAN' &&
+                (g.status === 'AKTIF' || g.status === 'TERCAPAI' || g.status === 'DITUNDA')
+            )
             .slice(0, 4)
             .map((goal) => {
               const progress = getGoalProgress(goal.id);

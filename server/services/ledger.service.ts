@@ -154,6 +154,86 @@ export async function voidLedgerEntriesByReferenceTx(
   return existing.length;
 }
 
+/**
+ * Membuat transaksi pembalik (reversal) pada cash_transactions yang terhubung via reversalOfId
+ * tanpa menghapus atau mengubah nominal transaksi asli.
+ */
+export async function reverseLedgerEntryTx(
+  tx: Prisma.TransactionClient,
+  input: {
+    originalLedgerId: number;
+    transactionDate: Date;
+    reversalClassification: LedgerClassification;
+    reason: string;
+    allowNegativeBalance?: boolean;
+  }
+) {
+  const original = await tx.cashTransaction.findUnique({
+    where: { id: input.originalLedgerId },
+    include: { reversedBy: true },
+  });
+
+  if (!original) {
+    throw new AppError('Transaksi kas asli tidak ditemukan.', 404, 'LEDGER_ENTRY_NOT_FOUND');
+  }
+  if (original.isVoided) {
+    throw new AppError('Transaksi kas yang sudah di-void tidak dapat dibalik.', 400, 'LEDGER_VOIDED');
+  }
+  if (original.reversedBy) {
+    throw new AppError('Transaksi kas ini sudah memiliki transaksi pembalik (reversal).', 400, 'ALREADY_REVERSED');
+  }
+
+  const wallet = await tx.wallet.findUnique({ where: { id: original.walletId } });
+  if (!wallet) {
+    throw new AppError(`Dompet dengan ID ${original.walletId} tidak ditemukan.`, 404, 'WALLET_NOT_FOUND');
+  }
+
+  const reversalDirection =
+    original.direction === CashFlowDirection.INFLOW
+      ? CashFlowDirection.OUTFLOW
+      : CashFlowDirection.INFLOW;
+
+  const amountCents = decimalToCents(original.amount);
+  const currentCents = decimalToCents(wallet.currentBalance);
+  const nextCents =
+    reversalDirection === CashFlowDirection.INFLOW
+      ? currentCents + amountCents
+      : currentCents - amountCents;
+
+  if (!input.allowNegativeBalance && nextCents < 0n) {
+    throw new AppError(
+      `Saldo dompet "${wallet.name}" tidak mencukupi untuk reversal keluar sebesar Rp${centsToDecimalString(amountCents)}.`,
+      400,
+      'INSUFFICIENT_WALLET_BALANCE'
+    );
+  }
+
+  const balanceAfterStr = centsToDecimalString(nextCents);
+  const amountStr = centsToDecimalString(amountCents);
+
+  const reversalEntry = await tx.cashTransaction.create({
+    data: {
+      walletId: original.walletId,
+      transactionDate: input.transactionDate,
+      direction: reversalDirection,
+      classification: input.reversalClassification,
+      amount: amountStr,
+      balanceAfter: balanceAfterStr,
+      referenceType: original.referenceType,
+      referenceId: original.referenceId,
+      reversalOfId: original.id,
+      description: `Reversal #${original.id}: ${input.reason.trim()}`.slice(0, 255),
+    },
+  });
+
+  await tx.wallet.update({
+    where: { id: original.walletId },
+    data: { currentBalance: balanceAfterStr },
+  });
+
+  return reversalEntry;
+}
+
 export interface WalletConsistencyCheck {
   walletId: number;
   walletName: string;

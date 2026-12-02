@@ -110,38 +110,58 @@ export function ReportsPage() {
     [sortedActiveQueue]
   );
 
-  const activeSavingsGoals = useMemo(
-    () => savingsGoals.filter((g) => g.status === 'AKTIF' || g.status === 'DITUNDA'),
+  const activeDebts = useMemo(
+    () => debts.filter((d) => !d.isDeleted),
+    [debts]
+  );
+
+  const nonArchivedSavingsGoals = useMemo(
+    () => savingsGoals.filter((g) => !g.isDeleted && g.status !== 'DIARSIPKAN'),
     [savingsGoals]
+  );
+
+  const nonArchivedGoalIds = useMemo(
+    () => new Set(nonArchivedSavingsGoals.map((g) => g.id)),
+    [nonArchivedSavingsGoals]
+  );
+
+  const activeSavingsGoals = useMemo(
+    () => nonArchivedSavingsGoals.filter((g) => g.status === 'AKTIF' || g.status === 'DITUNDA'),
+    [nonArchivedSavingsGoals]
   );
 
   const achievedSavingsGoals = useMemo(
     () =>
-      savingsGoals.filter(
+      nonArchivedSavingsGoals.filter(
         (g) =>
           g.status === 'TERCAPAI' ||
           g.status === 'SELESAI' ||
           g.status === 'SUDAH_DIBELI'
       ),
-    [savingsGoals]
+    [nonArchivedSavingsGoals]
   );
 
   const cancelledSavingsGoals = useMemo(
-    () => savingsGoals.filter((g) => g.status === 'DIBATALKAN'),
-    [savingsGoals]
+    () => nonArchivedSavingsGoals.filter((g) => g.status === 'DIBATALKAN'),
+    [nonArchivedSavingsGoals]
   );
 
   const totalAllocatedSavings = useMemo(
-    () => savingsAllocations.reduce((s, a) => s + a.allocatedAmount, 0),
-    [savingsAllocations]
+    () =>
+      savingsAllocations
+        .filter((a) => nonArchivedGoalIds.has(a.goalId))
+        .reduce((s, a) => s + a.allocatedAmount, 0),
+    [savingsAllocations, nonArchivedGoalIds]
   );
 
   const filteredSavingsContributions = useMemo(
     () =>
-      savingsContributions.filter((c) =>
-        isDateInRange(c.contributionDate, preset, startDate, endDate)
+      savingsContributions.filter(
+        (c) =>
+          nonArchivedGoalIds.has(c.goalId) &&
+          isDateInRange(c.contributionDate, preset, startDate, endDate)
       ),
-    [savingsContributions, preset, startDate, endDate]
+    [savingsContributions, nonArchivedGoalIds, preset, startDate, endDate]
   );
 
   const handleSimulatedExport = (format: 'CSV' | 'Excel' | 'PDF') => {
@@ -330,7 +350,7 @@ export function ReportsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E9E9E7] dark:divide-[#343434]">
-                  {debts.map((d) => (
+                  {activeDebts.map((d) => (
                     <tr key={d.id}>
                       <td className="px-3 py-2">{d.partyName}</td>
                       <td className="px-3 py-2">
@@ -440,7 +460,7 @@ export function ReportsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E9E9E7] dark:divide-[#343434]">
-              {savingsGoals.map((g) => {
+              {nonArchivedSavingsGoals.map((g) => {
                 const p = getGoalProgress(g.id);
                 const statusMeta = SAVINGS_STATUS_META[g.status];
                 return (

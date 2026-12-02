@@ -189,6 +189,7 @@ export async function getWalletAvailableBalanceTx(
       walletId,
       allocatedAmount: { gt: 0 },
       goal: {
+        isDeleted: false,
         status: {
           in: [
             SavingsGoalStatus.ACTIVE,
@@ -229,8 +230,8 @@ export async function addSavingsContributionTx(
   }
 
   const goal = await tx.savingsGoal.findUnique({ where: { id: input.goalId } });
-  if (!goal) {
-    throw new AppError('Target tabungan tidak ditemukan.', 404, 'GOAL_NOT_FOUND');
+  if (!goal || goal.isDeleted || goal.status === SavingsGoalStatus.ARCHIVED) {
+    throw new AppError('Target tabungan tidak ditemukan atau sedang diarsipkan.', 404, 'GOAL_NOT_FOUND');
   }
   if (
     goal.status === SavingsGoalStatus.CANCELLED ||
@@ -535,6 +536,7 @@ export async function markSavingsGoalPurchasedTx(
       goalId: { not: input.goalId },
       allocatedAmount: { gt: 0 },
       goal: {
+        isDeleted: false,
         status: {
           in: [
             SavingsGoalStatus.ACTIVE,
@@ -627,4 +629,281 @@ export async function markSavingsGoalPurchasedTx(
     deductions: plan.deductions,
     releasedSurplusCents: plan.releasedSurplusCents,
   };
+}
+
+export interface SavingsGoalDeletionDecision {
+  mode: 'PERMANENT_DELETE' | 'ARCHIVE';
+  canPermanentDelete: boolean;
+  shouldReleaseAllocations: boolean;
+}
+
+/**
+ * Menentukan apakah target tabungan boleh dihapus permanen atau wajib diarsipkan (soft delete).
+ * Hapus permanen HANYA jika belum ada setoran sama sekali DAN belum ada transaksi pembelian terkait.
+ */
+export function evaluateSavingsGoalDeletion(params: {
+  contributionCount: number;
+  hasPurchaseTransaction: boolean;
+  allocatedTotalCents: bigint;
+}): SavingsGoalDeletionDecision {
+  const canPermanentDelete =
+    params.contributionCount === 0 && !params.hasPurchaseTransaction;
+
+  return {
+    mode: canPermanentDelete ? 'PERMANENT_DELETE' : 'ARCHIVE',
+    canPermanentDelete,
+    shouldReleaseAllocations: !canPermanentDelete && params.allocatedTotalCents > 0n,
+  };
+}
+
+/**
+ * Memvalidasi apakah target tabungan yang diarsipkan dapat dipulihkan beserta alokasi dompetnya.
+ */
+export function validateSavingsGoalRestoration(params: {
+  previousStatus?: SavingsGoalStatus | null;
+  validContributions: Array<{ walletId: number; amountCents: bigint }>;
+  wallets: Array<{
+    id: number;
+    name: string;
+    isActive: boolean;
+    currentBalanceCents: bigint;
+    otherAllocatedCents: bigint;
+  }>;
+}): {
+  restoredStatus: SavingsGoalStatus;
+  requiredAllocations: Array<{ walletId: number; amountCents: bigint }>;
+} {
+  const restoredStatus =
+    params.previousStatus && params.previousStatus !== SavingsGoalStatus.ARCHIVED
+      ? params.previousStatus
+      : SavingsGoalStatus.ACTIVE;
+
+  const needsActiveReservation =
+    restoredStatus === SavingsGoalStatus.ACTIVE ||
+    restoredStatus === SavingsGoalStatus.ACHIEVED ||
+    restoredStatus === SavingsGoalStatus.PAUSED;
+
+  const requiredMap = new Map<number, bigint>();
+  if (needsActiveReservation) {
+    for (const c of params.validContributions) {
+      if (c.amountCents > 0n) {
+        requiredMap.set(c.walletId, (requiredMap.get(c.walletId) ?? 0n) + c.amountCents);
+      }
+    }
+  }
+
+  const walletMap = new Map(params.wallets.map((w) => [w.id, w]));
+  for (const [wid, requiredCents] of requiredMap.entries()) {
+    const wallet = walletMap.get(wid);
+    if (!wallet || !wallet.isActive) {
+      throw new AppError(
+        `Dompet "${wallet?.name ?? wid}" berstatus nonaktif sehingga alokasi tidak dapat dipulihkan.`,
+        400,
+        'WALLET_INACTIVE'
+      );
+    }
+    const availableCents = computeWalletAvailableCents(wallet.currentBalanceCents, [
+      wallet.otherAllocatedCents,
+    ]);
+    if (availableCents < requiredCents) {
+      throw new AppError(
+        `Saldo tersedia ${wallet.name} (Rp${centsToDecimalString(availableCents)}) tidak mencukupi untuk alokasi ulang sebesar Rp${centsToDecimalString(requiredCents)}.`,
+        400,
+        'INSUFFICIENT_AVAILABLE_BALANCE'
+      );
+    }
+  }
+
+  return {
+    restoredStatus,
+    requiredAllocations: Array.from(requiredMap.entries()).map(([walletId, amountCents]) => ({
+      walletId,
+      amountCents,
+    })),
+  };
+}
+
+/**
+ * Menghapus permanen (jika 0 setoran & tanpa transaksi pembelian) atau mengarsipkan target tabungan
+ * secara atomik: melepaskan alokasi aktif terlebih dahulu, menjaga riwayat setoran & relasi pembelian.
+ */
+export async function archiveOrDeleteSavingsGoalTx(
+  tx: Prisma.TransactionClient,
+  input: { goalId: number; reason: string }
+) {
+  const trimmedReason = input.reason.trim();
+  if (trimmedReason.length < 3) {
+    throw new AppError('Alasan penghapusan wajib diisi minimal 3 karakter.', 400, 'INVALID_REASON');
+  }
+
+  const goal = await tx.savingsGoal.findUnique({
+    where: { id: input.goalId },
+    include: {
+      allocations: true,
+      _count: { select: { contributions: true } },
+    },
+  });
+
+  if (!goal || goal.isDeleted || goal.status === SavingsGoalStatus.ARCHIVED) {
+    throw new AppError('Target tabungan tidak ditemukan atau sudah diarsipkan.', 404, 'GOAL_NOT_FOUND');
+  }
+
+  const allocatedTotalCents = goal.allocations.reduce(
+    (s, a) => s + decimalToCents(a.allocatedAmount),
+    0n
+  );
+
+  const decision = evaluateSavingsGoalDeletion({
+    contributionCount: goal._count.contributions,
+    hasPurchaseTransaction:
+      Boolean(goal.purchasedExpenseId) || goal.status === SavingsGoalStatus.PURCHASED,
+    allocatedTotalCents,
+  });
+
+  if (decision.mode === 'PERMANENT_DELETE') {
+    await tx.savingsGoalAllocation.deleteMany({ where: { goalId: goal.id } });
+    await tx.savingsGoal.delete({ where: { id: goal.id } });
+    await tx.savingsAuditLog.create({
+      data: {
+        goalId: null,
+        action: SavingsAuditAction.GOAL_DELETED_PERMANENT,
+        previousAmount: goal.targetAmount,
+        newAmount: '0.00',
+        description: `Target "${goal.name}" (#${goal.id}) dihapus permanen tanpa setoran. Alasan: ${trimmedReason}`,
+      },
+    });
+    return { mode: 'PERMANENT_DELETE' as const, releasedCents: 0n };
+  }
+
+  if (allocatedTotalCents > 0n) {
+    await tx.savingsGoalAllocation.updateMany({
+      where: { goalId: goal.id },
+      data: { allocatedAmount: '0.00' },
+    });
+    await tx.savingsAuditLog.create({
+      data: {
+        goalId: goal.id,
+        action: SavingsAuditAction.ALLOCATION_RELEASED,
+        previousAmount: centsToDecimalString(allocatedTotalCents),
+        newAmount: '0.00',
+        description: `Alokasi aktif Rp${centsToDecimalString(allocatedTotalCents)} dilepaskan sebelum target diarsipkan.`,
+      },
+    });
+  }
+
+  const archived = await tx.savingsGoal.update({
+    where: { id: goal.id },
+    data: {
+      previousStatus: goal.status,
+      status: SavingsGoalStatus.ARCHIVED,
+      isDeleted: true,
+      deletedAt: new Date(),
+      deleteReason: trimmedReason,
+    },
+  });
+
+  await tx.savingsAuditLog.create({
+    data: {
+      goalId: goal.id,
+      action: SavingsAuditAction.GOAL_ARCHIVED,
+      previousAmount: centsToDecimalString(allocatedTotalCents),
+      newAmount: '0.00',
+      description: `Target "${goal.name}" diarsipkan (${goal._count.contributions} riwayat setoran dipertahankan). Alasan: ${trimmedReason}`,
+    },
+  });
+
+  return { mode: 'ARCHIVE' as const, goal: archived, releasedCents: allocatedTotalCents };
+}
+
+/**
+ * Memulihkan target tabungan dari Arsip dengan validasi ulang saldo tersedia dompet sumber.
+ */
+export async function restoreSavingsGoalTx(
+  tx: Prisma.TransactionClient,
+  input: { goalId: number }
+) {
+  const goal = await tx.savingsGoal.findUnique({
+    where: { id: input.goalId },
+    include: {
+      contributions: {
+        where: { status: SavingsContributionStatus.VALID },
+        select: { walletId: true, amount: true },
+      },
+    },
+  });
+
+  if (!goal || (!goal.isDeleted && goal.status !== SavingsGoalStatus.ARCHIVED)) {
+    throw new AppError('Target arsip tidak ditemukan.', 404, 'ARCHIVED_GOAL_NOT_FOUND');
+  }
+
+  const wallets = await tx.wallet.findMany();
+  const otherAllocs = await tx.savingsGoalAllocation.findMany({
+    where: {
+      goalId: { not: goal.id },
+      allocatedAmount: { gt: 0 },
+      goal: {
+        isDeleted: false,
+        status: {
+          in: [
+            SavingsGoalStatus.ACTIVE,
+            SavingsGoalStatus.ACHIEVED,
+            SavingsGoalStatus.PAUSED,
+          ],
+        },
+      },
+    },
+  });
+
+  const otherMap = new Map<number, bigint>();
+  for (const a of otherAllocs) {
+    otherMap.set(a.walletId, (otherMap.get(a.walletId) ?? 0n) + decimalToCents(a.allocatedAmount));
+  }
+
+  const validation = validateSavingsGoalRestoration({
+    previousStatus: goal.previousStatus,
+    validContributions: goal.contributions.map((c) => ({
+      walletId: c.walletId,
+      amountCents: decimalToCents(c.amount),
+    })),
+    wallets: wallets.map((w) => ({
+      id: w.id,
+      name: w.name,
+      isActive: w.isActive,
+      currentBalanceCents: decimalToCents(w.currentBalance),
+      otherAllocatedCents: otherMap.get(w.id) ?? 0n,
+    })),
+  });
+
+  for (const req of validation.requiredAllocations) {
+    const amtStr = centsToDecimalString(req.amountCents);
+    await tx.savingsGoalAllocation.upsert({
+      where: { goalId_walletId: { goalId: goal.id, walletId: req.walletId } },
+      create: { goalId: goal.id, walletId: req.walletId, allocatedAmount: amtStr },
+      update: { allocatedAmount: amtStr },
+    });
+  }
+
+  const restored = await tx.savingsGoal.update({
+    where: { id: goal.id },
+    data: {
+      status: validation.restoredStatus,
+      previousStatus: null,
+      isDeleted: false,
+      deletedAt: null,
+      deleteReason: null,
+    },
+  });
+
+  const totalReallocated = validation.requiredAllocations.reduce((s, r) => s + r.amountCents, 0n);
+
+  await tx.savingsAuditLog.create({
+    data: {
+      goalId: goal.id,
+      action: SavingsAuditAction.GOAL_RESTORED,
+      newAmount: centsToDecimalString(totalReallocated),
+      description: `Target "${goal.name}" dipulihkan ke status ${validation.restoredStatus} dengan alokasi ulang Rp${centsToDecimalString(totalReallocated)}.`,
+    },
+  });
+
+  return restored;
 }

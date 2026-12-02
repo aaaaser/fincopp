@@ -44,7 +44,7 @@ test('Konfigurasi Env: parsing URL MySQL tanpa membocorkan kredensial', () => {
   assert.equal(parsed.user, 'ucopp');
 });
 
-test('Prisma Schema: seluruh 21 tabel wajib FINCOP dan Decimal(18,2) terdefinisi', () => {
+test('Prisma Schema: seluruh 22 tabel wajib FINCOP dan Decimal(18,2) terdefinisi', () => {
   const schemaPath = path.resolve(process.cwd(), 'prisma/schema.prisma');
   const schemaContent = fs.readFileSync(schemaPath, 'utf8');
   const expectedTables = [
@@ -59,6 +59,7 @@ test('Prisma Schema: seluruh 21 tabel wajib FINCOP dan Decimal(18,2) terdefinisi
     'recurring_expense_payments',
     'debts',
     'debt_payments',
+    'debt_audit_logs',
     'donations',
     'match_queues',
     'match_history',
@@ -87,7 +88,7 @@ test('Keamanan Electron: contextIsolation aktif dan nodeIntegration nonaktif', (
   assert.ok(mainTs.includes('sandbox: true'));
 });
 
-test('API Express /api/health merespons 21 tabel skema & status FINCOP', async () => {
+test('API Express /api/health merespons 22 tabel skema & status FINCOP', async () => {
   const app = createExpressApp();
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
@@ -107,7 +108,7 @@ test('API Express /api/health merespons 21 tabel skema & status FINCOP', async (
     assert.equal(body.success, true);
     assert.equal(body.data.application.name, 'FINCOP');
     assert.equal(body.data.application.subtitle, 'FINANSIAL UCOPP');
-    assert.equal(body.data.schema.totalTables, 21);
+    assert.equal(body.data.schema.totalTables, 22);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
