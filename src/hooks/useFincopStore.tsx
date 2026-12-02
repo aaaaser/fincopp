@@ -20,21 +20,29 @@ import {
 } from '../mock/seedData';
 import {
   addDebtPaymentApi,
+  addRunningDebtChargeApi,
+  addRunningDebtPaymentApi,
   addSavingsContributionApi,
   cancelSavingsContributionApi,
   createDebtApi,
+  createRunningDebtAccountApi,
   createSavingsGoalApi,
   createWalletApi,
   deleteOrArchiveDebtApi,
+  deleteOrArchiveRunningDebtAccountApi,
   deleteOrArchiveSavingsGoalApi,
   editSavingsContributionApi,
   fetchDebtsData,
+  fetchRunningDebtsData,
   fetchSavingsGoalsData,
   fetchWalletsAndCategories,
   purchaseSavingsGoalApi,
   restoreDebtApi,
+  restoreRunningDebtAccountApi,
   restoreSavingsGoalApi,
   reverseDebtPaymentApi,
+  reverseRunningDebtEntryApi,
+  updateRunningDebtAccountApi,
   updateSavingsGoalApi,
   updateSavingsGoalStatusApi,
   updateWalletApi,
@@ -54,6 +62,9 @@ import type {
   MatchQueueItem,
   NonRecurringCategory,
   NotificationItem,
+  RunningDebtAccount,
+  RunningDebtAuditLog,
+  RunningDebtDashboardSummary,
   SavingsAuditLog,
   SavingsContribution,
   SavingsGoal,
@@ -162,6 +173,64 @@ interface FincopContextValue {
   } | null;
   deleteOrArchiveDebt: (debtId: string, reason: string) => Promise<boolean>;
   restoreDebt: (debtId: string) => Promise<boolean>;
+
+  // Running Debts / Utang Warung Berjalan (MySQL)
+  runningDebtAccounts: RunningDebtAccount[];
+  runningDebtAuditLogs: RunningDebtAuditLog[];
+  runningDebtSummary: RunningDebtDashboardSummary;
+  addRunningDebtAccount: (payload: {
+    storeName: string;
+    ownerName?: string;
+    phoneNumber?: string;
+    address?: string;
+    initialBalance: number;
+    startDate: string;
+    dueDate?: string;
+    notes?: string;
+  }) => Promise<boolean>;
+  updateRunningDebtAccount: (
+    accountId: string,
+    payload: {
+      storeName?: string;
+      ownerName?: string;
+      phoneNumber?: string;
+      address?: string;
+      initialBalance?: number;
+      startDate?: string;
+      dueDate?: string | null;
+      notes?: string;
+    }
+  ) => Promise<boolean>;
+  addRunningDebtCharge: (
+    accountId: string,
+    payload: {
+      transactionDate: string;
+      description: string;
+      amount: number;
+      notes?: string;
+      idempotencyKey?: string;
+    }
+  ) => Promise<boolean>;
+  addRunningDebtPayment: (
+    accountId: string,
+    payload: {
+      transactionDate: string;
+      amount: number;
+      walletId: string;
+      notes?: string;
+      idempotencyKey?: string;
+    }
+  ) => Promise<boolean>;
+  reverseRunningDebtEntry: (entryId: string, reason: string) => Promise<boolean>;
+  getRunningDebtDeletionImpact: (accountId: string) => {
+    canPermanentDelete: boolean;
+    entryCount: number;
+    validEntryCount: number;
+    currentBalance: number;
+    balanceImpactMessage: string;
+  } | null;
+  deleteOrArchiveRunningDebtAccount: (accountId: string, reason: string) => Promise<boolean>;
+  restoreRunningDebtAccount: (accountId: string) => Promise<boolean>;
 
   // Donations & Queue
   addDonation: (payload: {
@@ -281,6 +350,16 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   const [savingsContributions, setSavingsContributions] = useState<SavingsContribution[]>([]);
   const [savingsAuditLogs, setSavingsAuditLogs] = useState<SavingsAuditLog[]>([]);
   const [debtAuditLogs, setDebtAuditLogs] = useState<DebtAuditLog[]>([]);
+  const [runningDebtAccounts, setRunningDebtAccounts] = useState<RunningDebtAccount[]>([]);
+  const [runningDebtAuditLogs, setRunningDebtAuditLogs] = useState<RunningDebtAuditLog[]>([]);
+  const [runningDebtSummary, setRunningDebtSummary] = useState<RunningDebtDashboardSummary>({
+    monthPrefix: new Date().toISOString().slice(0, 7),
+    totalRunningDebt: 0,
+    activeAccountCount: 0,
+    monthlyCharged: 0,
+    monthlyPaid: 0,
+    largestAccount: null,
+  });
   const [cashLedger, setCashLedger] = useState<CashLedgerEntry[]>([]);
   const [financeLoading, setFinanceLoading] = useState<boolean>(true);
   const [financeError, setFinanceError] = useState<string | null>(null);
@@ -313,10 +392,12 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
   const refreshFinanceData = useCallback(async () => {
     setFinanceLoading(true);
     try {
-      const [walletsRes, savingsRes, debtsRes] = await Promise.all([
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const [walletsRes, savingsRes, debtsRes, runningDebtsRes] = await Promise.all([
         fetchWalletsAndCategories(),
         fetchSavingsGoalsData(true),
         fetchDebtsData(true),
+        fetchRunningDebtsData(true, currentMonth),
       ]);
       setWallets(walletsRes.wallets);
       setExpenseCategories(walletsRes.expenseCategories);
@@ -326,7 +407,10 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       setSavingsAuditLogs(savingsRes.auditLogs);
       setDebts(debtsRes.debts);
       setDebtAuditLogs(debtsRes.auditLogs);
-      setCashLedger(debtsRes.cashLedger);
+      setRunningDebtAccounts(runningDebtsRes.accounts);
+      setRunningDebtAuditLogs(runningDebtsRes.auditLogs);
+      setRunningDebtSummary(runningDebtsRes.summary);
+      setCashLedger([...debtsRes.cashLedger, ...runningDebtsRes.cashLedger]);
       setFinanceError(null);
     } catch (error) {
       setFinanceError(
@@ -877,6 +961,244 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
       }
     },
     [debts, notify, refreshFinanceData]
+  );
+
+  // --- Running Debts / Utang Warung Berjalan (MySQL) ---
+  const addRunningDebtAccount = useCallback(
+    async (payload: {
+      storeName: string;
+      ownerName?: string;
+      phoneNumber?: string;
+      address?: string;
+      initialBalance: number;
+      startDate: string;
+      dueDate?: string;
+      notes?: string;
+    }): Promise<boolean> => {
+      try {
+        await createRunningDebtAccountApi(payload);
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Akun Warung Ditambahkan',
+          message: `Akun "${payload.storeName}" siap digunakan untuk pencatatan utang berjalan.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Membuat Akun Warung',
+          message: getErrorMessage(error, 'Gagal menyimpan akun warung ke MySQL.'),
+        });
+        return false;
+      }
+    },
+    [notify, refreshFinanceData]
+  );
+
+  const updateRunningDebtAccount = useCallback(
+    async (
+      accountId: string,
+      payload: {
+        storeName?: string;
+        ownerName?: string;
+        phoneNumber?: string;
+        address?: string;
+        initialBalance?: number;
+        startDate?: string;
+        dueDate?: string | null;
+        notes?: string;
+      }
+    ): Promise<boolean> => {
+      try {
+        await updateRunningDebtAccountApi(accountId, payload);
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Akun Warung Diperbarui',
+          message: 'Perubahan informasi warung dan saldo berjalan tersimpan di MySQL.',
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Memperbarui Akun Warung',
+          message: getErrorMessage(error, 'Tidak dapat memperbarui akun warung.'),
+        });
+        return false;
+      }
+    },
+    [notify, refreshFinanceData]
+  );
+
+  const addRunningDebtCharge = useCallback(
+    async (
+      accountId: string,
+      payload: {
+        transactionDate: string;
+        description: string;
+        amount: number;
+        notes?: string;
+        idempotencyKey?: string;
+      }
+    ): Promise<boolean> => {
+      try {
+        await addRunningDebtChargeApi(accountId, payload);
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Penambahan Utang Warung Dicatat',
+          message: `${payload.description} (+${formatRupiah(payload.amount)}) tersimpan tanpa mengurangi saldo dompet.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Menambah Utang Warung',
+          message: getErrorMessage(error, 'Penambahan utang warung gagal disimpan ke MySQL.'),
+        });
+        return false;
+      }
+    },
+    [notify, refreshFinanceData]
+  );
+
+  const addRunningDebtPayment = useCallback(
+    async (
+      accountId: string,
+      payload: {
+        transactionDate: string;
+        amount: number;
+        walletId: string;
+        notes?: string;
+        idempotencyKey?: string;
+      }
+    ): Promise<boolean> => {
+      try {
+        await addRunningDebtPaymentApi(accountId, payload);
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Pembayaran Utang Warung Dicatat',
+          message: `${formatRupiah(payload.amount)} dibayar dari ${getWalletName(payload.walletId)} dan tersimpan di buku kas.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Membayar Utang Warung',
+          message: getErrorMessage(error, 'Pembayaran utang warung gagal disimpan ke MySQL.'),
+        });
+        return false;
+      }
+    },
+    [getWalletName, notify, refreshFinanceData]
+  );
+
+  const reverseRunningDebtEntry = useCallback(
+    async (entryId: string, reason: string): Promise<boolean> => {
+      try {
+        await reverseRunningDebtEntryApi(entryId, reason);
+        await refreshFinanceData();
+        notify({
+          type: 'info',
+          title: 'Transaksi Dibatalkan (Reversal)',
+          message: 'Saldo warung dan buku kas disesuaikan ulang tanpa menghapus histori.',
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Membatalkan Transaksi',
+          message: getErrorMessage(error, 'Pembatalan transaksi utang berjalan gagal diproses.'),
+        });
+        return false;
+      }
+    },
+    [notify, refreshFinanceData]
+  );
+
+  const getRunningDebtDeletionImpact = useCallback(
+    (accountId: string) => {
+      const account = runningDebtAccounts.find((a) => a.id === accountId);
+      if (!account) return null;
+      const entryCount = account.entries.length;
+      const validEntryCount = account.entries.filter((e) => e.status === 'VALID').length;
+      const canPermanentDelete = entryCount === 0;
+      const balanceImpactMessage = canPermanentDelete
+        ? 'Tidak ada dampak terhadap saldo dompet. Akun warung belum memiliki riwayat transaksi dan akan dihapus permanen dari MySQL.'
+        : 'Saldo dompet tidak berubah. Akun warung akan diarsipkan (soft delete) di MySQL agar seluruh riwayat belanja, pembayaran, dan buku kas tetap utuh.';
+      return {
+        canPermanentDelete,
+        entryCount,
+        validEntryCount,
+        currentBalance: account.currentBalance,
+        balanceImpactMessage,
+      };
+    },
+    [runningDebtAccounts]
+  );
+
+  const deleteOrArchiveRunningDebtAccount = useCallback(
+    async (accountId: string, reason: string): Promise<boolean> => {
+      const account = runningDebtAccounts.find((a) => a.id === accountId && !a.isDeleted);
+      if (!account) {
+        const msg = 'Akun warung tidak ditemukan atau sudah diarsipkan.';
+        notify({ type: 'error', title: 'Gagal Mengarsipkan Akun', message: msg });
+        throw new Error(msg);
+      }
+
+      try {
+        const result = await deleteOrArchiveRunningDebtAccountApi(accountId, reason);
+        await refreshFinanceData();
+        notify({
+          type: 'info',
+          title:
+            result.mode === 'PERMANENT_DELETE'
+              ? 'Akun Warung Dihapus Permanen'
+              : 'Akun Warung Diarsipkan',
+          message: result.message,
+        });
+        return true;
+      } catch (error) {
+        const msg = getErrorMessage(
+          error,
+          'Gagal mengarsipkan/menghapus akun warung di database MySQL.'
+        );
+        notify({
+          type: 'error',
+          title: 'Proses Gagal',
+          message: msg,
+        });
+        throw new Error(msg);
+      }
+    },
+    [runningDebtAccounts, notify, refreshFinanceData]
+  );
+
+  const restoreRunningDebtAccount = useCallback(
+    async (accountId: string): Promise<boolean> => {
+      const account = runningDebtAccounts.find((a) => a.id === accountId && a.isDeleted);
+      if (!account) return false;
+      try {
+        await restoreRunningDebtAccountApi(accountId);
+        await refreshFinanceData();
+        notify({
+          type: 'success',
+          title: 'Akun Warung Dipulihkan',
+          message: `Akun "${account.storeName}" berhasil dipulihkan dari Arsip.`,
+        });
+        return true;
+      } catch (error) {
+        notify({
+          type: 'error',
+          title: 'Gagal Memulihkan Akun Warung',
+          message: getErrorMessage(error, 'Tidak dapat memulihkan akun warung dari arsip.'),
+        });
+        return false;
+      }
+    },
+    [runningDebtAccounts, notify, refreshFinanceData]
   );
 
   // --- Donations & Queue ---
@@ -1520,6 +1842,9 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     savingsContributions,
     savingsAuditLogs,
     debtAuditLogs,
+    runningDebtAccounts,
+    runningDebtAuditLogs,
+    runningDebtSummary,
     cashLedger,
     financeLoading,
     financeError,
@@ -1549,6 +1874,14 @@ export function FincopStoreProvider({ children }: { children: ReactNode }) {
     getDebtDeletionImpact,
     deleteOrArchiveDebt,
     restoreDebt,
+    addRunningDebtAccount,
+    updateRunningDebtAccount,
+    addRunningDebtCharge,
+    addRunningDebtPayment,
+    reverseRunningDebtEntry,
+    getRunningDebtDeletionImpact,
+    deleteOrArchiveRunningDebtAccount,
+    restoreRunningDebtAccount,
     addDonation,
     startQueueMatch,
     completeOneMatch,

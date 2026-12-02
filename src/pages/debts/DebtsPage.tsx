@@ -4,12 +4,16 @@ import {
   CreditCard,
   Eye,
   HandCoins,
+  History,
+  Pencil,
   Plus,
   RotateCcw,
+  Store,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import { DatabaseErrorBanner } from '../../components/common/DatabaseErrorBanner';
 import { DeleteArchiveConfirmModal } from '../../components/common/DeleteArchiveConfirmModal';
@@ -31,9 +35,17 @@ import type {
   DebtKind,
   DebtRecord,
   DebtStatus,
+  RunningDebtAccount,
+  RunningDebtStatus,
 } from '../../types/finance';
 import { formatRupiah } from '../../utils/currency';
 import { formatTanggalSingkat, formatWaktuSingkat } from '../../utils/date';
+import {
+  RunningDebtAccountModal,
+  RunningDebtChargeModal,
+  RunningDebtDetailModal,
+  RunningDebtPaymentModal,
+} from './RunningDebtModals';
 
 const debtSchema = z.object({
   kind: z.enum(['UTANG', 'PIUTANG']),
@@ -63,25 +75,63 @@ const DEBT_AUDIT_LABELS: Record<DebtAuditAction, string> = {
   DIPULIHKAN: 'Dipulihkan',
 };
 
+type DebtPageTab = 'UTANG' | 'UTANG_BERJALAN' | 'PIUTANG' | 'ARSIP';
+
+interface UnifiedArchiveRow {
+  rowId: string;
+  itemType: 'UTANG' | 'PIUTANG' | 'UTANG_BERJALAN';
+  name: string;
+  summaryText: string;
+  deleteReason: string;
+  deletedAt: string;
+  statusLabel: string;
+  statusTone: 'success' | 'accent' | 'danger' | 'warning' | 'neutral';
+  rawDebt?: DebtRecord;
+  rawRunningAccount?: RunningDebtAccount;
+}
+
 export function DebtsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     debts,
     wallets,
     debtAuditLogs,
+    runningDebtAccounts,
+    runningDebtAuditLogs,
+    runningDebtSummary,
     cashLedger,
     financeLoading,
     financeError,
     refreshFinanceData,
     getWalletName,
+    getWalletAvailableBalance,
     addDebt,
     addDebtPayment,
     cancelDebtPayment,
     getDebtDeletionImpact,
     deleteOrArchiveDebt,
     restoreDebt,
+    addRunningDebtAccount,
+    updateRunningDebtAccount,
+    addRunningDebtCharge,
+    addRunningDebtPayment,
+    reverseRunningDebtEntry,
+    getRunningDebtDeletionImpact,
+    deleteOrArchiveRunningDebtAccount,
+    restoreRunningDebtAccount,
   } = useFincopStore();
 
-  const [activeTab, setActiveTab] = useState<DebtKind | 'ARSIP'>('UTANG');
+  const initialTabParam = searchParams.get('tab');
+  const resolvedInitialTab: DebtPageTab =
+    initialTabParam === 'utang-berjalan'
+      ? 'UTANG_BERJALAN'
+      : initialTabParam === 'piutang'
+        ? 'PIUTANG'
+        : initialTabParam === 'arsip'
+          ? 'ARSIP'
+          : 'UTANG';
+
+  const [activeTab, setActiveTab] = useState<DebtPageTab>(resolvedInitialTab);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -90,6 +140,19 @@ export function DebtsPage() {
   const [deleteDebtId, setDeleteDebtId] = useState<string | null>(null);
   const [restoringDebtId, setRestoringDebtId] = useState<string | null>(null);
 
+  // State modal Utang Berjalan (Warung)
+  const [runningAccountModalOpen, setRunningAccountModalOpen] = useState(false);
+  const [editingRunningAccount, setEditingRunningAccount] = useState<RunningDebtAccount | null>(
+    null
+  );
+  const [chargeModalOpen, setChargeModalOpen] = useState(false);
+  const [chargeDefaultAccountId, setChargeDefaultAccountId] = useState('');
+  const [runningPayModalOpen, setRunningPayModalOpen] = useState(false);
+  const [runningPayDefaultAccountId, setRunningPayDefaultAccountId] = useState('');
+  const [detailRunningAccountId, setDetailRunningAccountId] = useState<string | null>(null);
+  const [deleteRunningAccountId, setDeleteRunningAccountId] = useState<string | null>(null);
+  const [restoringRunningId, setRestoringRunningId] = useState<string | null>(null);
+
   // State inline reversal tanpa window.prompt
   const [reversingPaymentId, setReversingPaymentId] = useState<string | null>(null);
   const [reversalReason, setReversalReason] = useState('');
@@ -97,6 +160,24 @@ export function DebtsPage() {
   const [reversalBusy, setReversalBusy] = useState(false);
 
   const defaultWalletId = wallets[0]?.id ?? '';
+
+  useEffect(() => {
+    const param = searchParams.get('tab');
+    if (param === 'utang-berjalan') setActiveTab('UTANG_BERJALAN');
+    else if (param === 'piutang') setActiveTab('PIUTANG');
+    else if (param === 'arsip') setActiveTab('ARSIP');
+  }, [searchParams]);
+
+  const selectTab = (tab: DebtPageTab) => {
+    setActiveTab(tab);
+    setStatusFilter('ALL');
+    const nextParams = new URLSearchParams(searchParams);
+    if (tab === 'UTANG_BERJALAN') nextParams.set('tab', 'utang-berjalan');
+    else if (tab === 'PIUTANG') nextParams.set('tab', 'piutang');
+    else if (tab === 'ARSIP') nextParams.set('tab', 'arsip');
+    else nextParams.delete('tab');
+    setSearchParams(nextParams, { replace: true });
+  };
 
   const debtForm = useForm({
     resolver: zodResolver(debtSchema),
@@ -137,6 +218,31 @@ export function DebtsPage() {
 
   const activeDebts = useMemo(() => debts.filter((d) => !d.isDeleted), [debts]);
   const archivedDebts = useMemo(() => debts.filter((d) => Boolean(d.isDeleted)), [debts]);
+
+  const activeRunningAccounts = useMemo(
+    () => runningDebtAccounts.filter((a) => !a.isDeleted),
+    [runningDebtAccounts]
+  );
+  const archivedRunningAccounts = useMemo(
+    () => runningDebtAccounts.filter((a) => a.isDeleted),
+    [runningDebtAccounts]
+  );
+
+  const detailRunningAccount = useMemo(
+    () => runningDebtAccounts.find((a) => a.id === detailRunningAccountId) ?? null,
+    [runningDebtAccounts, detailRunningAccountId]
+  );
+
+  const deleteRunningAccount = useMemo(
+    () => runningDebtAccounts.find((a) => a.id === deleteRunningAccountId) ?? null,
+    [runningDebtAccounts, deleteRunningAccountId]
+  );
+
+  const deleteRunningImpact = useMemo(
+    () =>
+      deleteRunningAccountId ? getRunningDebtDeletionImpact(deleteRunningAccountId) : null,
+    [deleteRunningAccountId, getRunningDebtDeletionImpact]
+  );
 
   const openAddModal = () => {
     debtForm.reset({
@@ -190,7 +296,7 @@ export function DebtsPage() {
   });
 
   const filteredActiveRows = useMemo(() => {
-    if (activeTab === 'ARSIP') return [];
+    if (activeTab === 'ARSIP' || activeTab === 'UTANG_BERJALAN') return [];
     return activeDebts.filter((d) => {
       if (d.kind !== activeTab) return false;
       if (statusFilter !== 'ALL' && d.status !== statusFilter) return false;
@@ -205,20 +311,76 @@ export function DebtsPage() {
     });
   }, [activeDebts, activeTab, statusFilter, search]);
 
-  const filteredArchivedRows = useMemo(() => {
-    return archivedDebts.filter((d) => {
-      if (statusFilter !== 'ALL' && d.status !== statusFilter) return false;
+  const filteredRunningAccounts = useMemo(() => {
+    return activeRunningAccounts.filter((acc) => {
+      if (statusFilter !== 'ALL' && acc.status !== statusFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         return (
-          d.partyName.toLowerCase().includes(q) ||
-          (d.deleteReason ?? '').toLowerCase().includes(q) ||
-          (d.notes ?? '').toLowerCase().includes(q)
+          acc.storeName.toLowerCase().includes(q) ||
+          (acc.ownerName ?? '').toLowerCase().includes(q) ||
+          (acc.phoneNumber ?? '').toLowerCase().includes(q) ||
+          (acc.notes ?? '').toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [archivedDebts, statusFilter, search]);
+  }, [activeRunningAccounts, statusFilter, search]);
+
+  const unifiedArchivedRows = useMemo<UnifiedArchiveRow[]>(() => {
+    const debtRows: UnifiedArchiveRow[] = archivedDebts.map((d) => ({
+      rowId: `debt-${d.id}`,
+      itemType: d.kind,
+      name: d.partyName,
+      summaryText: `${d.payments.length} riwayat cicilan · Terbayar ${formatRupiah(d.paidAmount)} dari ${formatRupiah(d.initialAmount)}`,
+      deleteReason: d.deleteReason || '-',
+      deletedAt: d.deletedAt ?? '',
+      statusLabel:
+        d.status === 'LUNAS'
+          ? 'Lunas'
+          : d.status === 'SEBAGIAN'
+            ? 'Sebagian'
+            : d.status === 'TERLAMBAT'
+              ? 'Terlambat'
+              : 'Belum Lunas',
+      statusTone:
+        d.status === 'LUNAS'
+          ? 'success'
+          : d.status === 'SEBAGIAN'
+            ? 'accent'
+            : d.status === 'TERLAMBAT'
+              ? 'danger'
+              : 'warning',
+      rawDebt: d,
+    }));
+
+    const runningRows: UnifiedArchiveRow[] = archivedRunningAccounts.map((acc) => ({
+      rowId: `running-${acc.id}`,
+      itemType: 'UTANG_BERJALAN',
+      name: acc.storeName,
+      summaryText: `${acc.entries.length} transaksi · Sisa utang ${formatRupiah(acc.currentBalance)} (Penambahan ${formatRupiah(acc.totalCharged)}, Dibayar ${formatRupiah(acc.totalPaid)})`,
+      deleteReason: acc.deleteReason || '-',
+      deletedAt: acc.deletedAt ?? '',
+      statusLabel: acc.currentBalance === 0 ? 'Lunas' : 'Diarsipkan',
+      statusTone: acc.currentBalance === 0 ? 'success' : 'warning',
+      rawRunningAccount: acc,
+    }));
+
+    return [...runningRows, ...debtRows]
+      .filter((row) => {
+        if (statusFilter !== 'ALL' && row.itemType !== statusFilter) return false;
+        if (search.trim()) {
+          const q = search.toLowerCase();
+          return (
+            row.name.toLowerCase().includes(q) ||
+            row.deleteReason.toLowerCase().includes(q) ||
+            row.summaryText.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+  }, [archivedDebts, archivedRunningAccounts, statusFilter, search]);
 
   // Statistik KPI hanya menghitung data non-arsip
   const totalUtangAktif = useMemo(
@@ -238,8 +400,10 @@ export function DebtsPage() {
   );
 
   const overdueCount = useMemo(
-    () => activeDebts.filter((d) => d.status === 'TERLAMBAT').length,
-    [activeDebts]
+    () =>
+      activeDebts.filter((d) => d.status === 'TERLAMBAT').length +
+      activeRunningAccounts.filter((a) => a.status === 'TERLAMBAT').length,
+    [activeDebts, activeRunningAccounts]
   );
 
   const detailAuditLogs = useMemo(() => {
@@ -262,6 +426,13 @@ export function DebtsPage() {
     if (status === 'SEBAGIAN') return <StatusBadge tone="accent">Sebagian</StatusBadge>;
     if (status === 'TERLAMBAT') return <StatusBadge tone="danger">Terlambat</StatusBadge>;
     return <StatusBadge tone="warning">Belum Lunas</StatusBadge>;
+  };
+
+  const renderRunningStatus = (status: RunningDebtStatus) => {
+    if (status === 'LUNAS') return <StatusBadge tone="success">Lunas</StatusBadge>;
+    if (status === 'TERLAMBAT') return <StatusBadge tone="danger">Terlambat</StatusBadge>;
+    if (status === 'DIARSIPKAN') return <StatusBadge tone="neutral">Diarsipkan</StatusBadge>;
+    return <StatusBadge tone="accent">Aktif</StatusBadge>;
   };
 
   const activeColumns: DataTableColumn<DebtRecord>[] = [
@@ -382,34 +553,203 @@ export function DebtsPage() {
     },
   ];
 
-  const archiveColumns: DataTableColumn<DebtRecord>[] = [
+  const runningColumns: DataTableColumn<RunningDebtAccount>[] = [
     {
-      key: 'partyName',
-      header: 'Nama Pihak',
+      key: 'storeName',
+      header: 'Nama Warung',
       sortable: true,
-      sortValue: (d) => d.partyName,
-      render: (d) => (
+      sortValue: (acc) => acc.storeName,
+      render: (acc) => (
+        <div>
+          <p className="font-medium text-[#252525] dark:text-[#E6E6E6]">{acc.storeName}</p>
+          {acc.ownerName || acc.phoneNumber ? (
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+              {[acc.ownerName, acc.phoneNumber].filter(Boolean).join(' · ')}
+            </p>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      key: 'initialBalance',
+      header: 'Saldo Awal',
+      align: 'right',
+      sortable: true,
+      sortValue: (acc) => acc.initialBalance,
+      render: (acc) => (
+        <span className="font-mono tabular-nums text-[#787774] dark:text-[#9B9B9B]">
+          {formatRupiah(acc.initialBalance)}
+        </span>
+      ),
+    },
+    {
+      key: 'totalCharged',
+      header: 'Total Penambahan',
+      align: 'right',
+      sortable: true,
+      sortValue: (acc) => acc.totalCharged,
+      render: (acc) => (
+        <span className="font-mono tabular-nums text-[#E87932]">
+          +{formatRupiah(acc.totalCharged)}
+        </span>
+      ),
+    },
+    {
+      key: 'totalPaid',
+      header: 'Total Pembayaran',
+      align: 'right',
+      sortable: true,
+      sortValue: (acc) => acc.totalPaid,
+      render: (acc) => (
+        <span className="font-mono tabular-nums text-[#448361]">
+          -{formatRupiah(acc.totalPaid)}
+        </span>
+      ),
+    },
+    {
+      key: 'currentBalance',
+      header: 'Sisa Utang',
+      align: 'right',
+      sortable: true,
+      sortValue: (acc) => acc.currentBalance,
+      render: (acc) => (
+        <span
+          className={`font-mono font-semibold tabular-nums ${
+            acc.currentBalance === 0 ? 'text-[#448361]' : 'text-[#D44C47]'
+          }`}
+        >
+          {formatRupiah(acc.currentBalance)}
+        </span>
+      ),
+    },
+    {
+      key: 'lastTransactionAt',
+      header: 'Transaksi Terakhir',
+      sortable: true,
+      sortValue: (acc) => acc.lastTransactionAt ?? '',
+      render: (acc) => (
+        <span className="whitespace-nowrap text-[12px] text-[#787774] tabular-nums dark:text-[#9B9B9B]">
+          {acc.lastTransactionAt ? formatTanggalSingkat(acc.lastTransactionAt) : '-'}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (acc) => renderRunningStatus(acc.status),
+    },
+    {
+      key: 'actions',
+      header: 'Aksi',
+      align: 'right',
+      render: (acc) => (
+        <div className="inline-flex flex-wrap items-center justify-end gap-1">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setChargeDefaultAccountId(acc.id);
+              setChargeModalOpen(true);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Tambah Utang
+          </Button>
+          {acc.currentBalance > 0 ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRunningPayDefaultAccountId(acc.id);
+                setRunningPayModalOpen(true);
+              }}
+            >
+              <CreditCard className="h-3.5 w-3.5" />
+              Bayar Utang
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDetailRunningAccountId(acc.id);
+            }}
+          >
+            <History className="h-3.5 w-3.5" />
+            Lihat Riwayat
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            title="Edit akun warung"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingRunningAccount(acc);
+              setRunningAccountModalOpen(true);
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Edit Akun
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-[#D44C47] hover:text-[#D44C47]"
+            title="Arsipkan atau hapus akun warung"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDeleteRunningAccountId(acc.id);
+            }}
+          >
+            <Archive className="h-3.5 w-3.5" />
+            Arsipkan
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  const unifiedArchiveColumns: DataTableColumn<UnifiedArchiveRow>[] = [
+    {
+      key: 'name',
+      header: 'Nama Pihak / Warung',
+      sortable: true,
+      sortValue: (r) => r.name,
+      render: (r) => (
         <div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <p className="font-medium text-[#252525] dark:text-[#E6E6E6]">{d.partyName}</p>
-            <StatusBadge tone={d.kind === 'UTANG' ? 'danger' : 'accent'}>
-              {d.kind === 'UTANG' ? 'Utang' : 'Piutang'}
+            <p className="font-medium text-[#252525] dark:text-[#E6E6E6]">{r.name}</p>
+            <StatusBadge
+              tone={
+                r.itemType === 'UTANG_BERJALAN'
+                  ? 'warning'
+                  : r.itemType === 'UTANG'
+                    ? 'danger'
+                    : 'accent'
+              }
+            >
+              {r.itemType === 'UTANG_BERJALAN'
+                ? 'Utang Berjalan'
+                : r.itemType === 'UTANG'
+                  ? 'Utang Biasa'
+                  : 'Piutang'}
             </StatusBadge>
           </div>
           <p className="mt-0.5 text-[12px] text-[#787774] dark:text-[#9B9B9B]">
-            {d.payments.length} riwayat cicilan · Terbayar{' '}
-            <span className="font-mono">{formatRupiah(d.paidAmount)}</span> dari{' '}
-            <span className="font-mono">{formatRupiah(d.initialAmount)}</span>
+            {r.summaryText}
           </p>
         </div>
       ),
     },
     {
       key: 'deleteReason',
-      header: 'Alasan Penghapusan',
-      render: (d) => (
+      header: 'Alasan Pengarsipan',
+      render: (r) => (
         <span className="text-[13px] text-[#252525] dark:text-[#E6E6E6]">
-          {d.deleteReason || '-'}
+          {r.deleteReason}
         </span>
       ),
     },
@@ -417,31 +757,35 @@ export function DebtsPage() {
       key: 'deletedAt',
       header: 'Tanggal Diarsipkan',
       sortable: true,
-      sortValue: (d) => d.deletedAt ?? '',
-      render: (d) => (
+      sortValue: (r) => r.deletedAt,
+      render: (r) => (
         <span className="whitespace-nowrap text-[12px] text-[#787774] tabular-nums dark:text-[#9B9B9B]">
-          {d.deletedAt ? formatWaktuSingkat(d.deletedAt) : '-'}
+          {r.deletedAt ? formatWaktuSingkat(r.deletedAt) : '-'}
         </span>
       ),
     },
     {
       key: 'status',
       header: 'Status Terakhir',
-      render: (d) => renderStatus(d.status),
+      render: (r) => <StatusBadge tone={r.statusTone}>{r.statusLabel}</StatusBadge>,
     },
     {
       key: 'actions',
       header: 'Aksi',
       align: 'right',
-      render: (d) => (
+      render: (r) => (
         <div className="inline-flex items-center justify-end gap-1.5">
           <Button
             variant="ghost"
             size="sm"
             onClick={(e) => {
               e.stopPropagation();
-              setReversingPaymentId(null);
-              setDetailDebtId(d.id);
+              if (r.rawRunningAccount) {
+                setDetailRunningAccountId(r.rawRunningAccount.id);
+              } else if (r.rawDebt) {
+                setReversingPaymentId(null);
+                setDetailDebtId(r.rawDebt.id);
+              }
             }}
           >
             <Eye className="h-3.5 w-3.5" />
@@ -450,31 +794,92 @@ export function DebtsPage() {
           <Button
             variant="secondary"
             size="sm"
-            disabled={restoringDebtId === d.id}
+            disabled={
+              r.rawRunningAccount
+                ? restoringRunningId === r.rawRunningAccount.id
+                : r.rawDebt
+                  ? restoringDebtId === r.rawDebt.id
+                  : false
+            }
             onClick={(e) => {
               e.stopPropagation();
-              setRestoringDebtId(d.id);
-              void restoreDebt(d.id).finally(() => setRestoringDebtId(null));
+              if (r.rawRunningAccount) {
+                const id = r.rawRunningAccount.id;
+                setRestoringRunningId(id);
+                void restoreRunningDebtAccount(id).finally(() => setRestoringRunningId(null));
+              } else if (r.rawDebt) {
+                const id = r.rawDebt.id;
+                setRestoringDebtId(id);
+                void restoreDebt(id).finally(() => setRestoringDebtId(null));
+              }
             }}
           >
             <RotateCcw className="h-3.5 w-3.5 text-[#448361]" />
-            {restoringDebtId === d.id ? 'Memulihkan...' : 'Pulihkan'}
+            {(r.rawRunningAccount && restoringRunningId === r.rawRunningAccount.id) ||
+            (r.rawDebt && restoringDebtId === r.rawDebt.id)
+              ? 'Memulihkan...'
+              : 'Pulihkan'}
           </Button>
         </div>
       ),
     },
   ];
 
+  const totalArchivedCount = archivedDebts.length + archivedRunningAccounts.length;
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Utang & Piutang"
-        subtitle="Pantau kewajiban utang dan tagihan piutang beserta cicilan bertahap, pembatalan reversal, dan pengarsipan aman."
+        subtitle="Kelola utang biasa, utang warung dengan saldo berjalan, piutang, pembatalan reversal, dan pengarsipan aman."
         actions={
-          <Button variant="primary" size="sm" onClick={openAddModal}>
-            <Plus className="h-3.5 w-3.5" />
-            Catat {activeTab === 'PIUTANG' ? 'Piutang' : 'Utang'}
-          </Button>
+          activeTab === 'UTANG_BERJALAN' ? (
+            <>
+              {activeRunningAccounts.some((a) => a.currentBalance > 0) ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const firstPayable = activeRunningAccounts.find((a) => a.currentBalance > 0);
+                    setRunningPayDefaultAccountId(firstPayable?.id ?? '');
+                    setRunningPayModalOpen(true);
+                  }}
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  Bayar Utang
+                </Button>
+              ) : null}
+              {activeRunningAccounts.length > 0 ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setChargeDefaultAccountId(activeRunningAccounts[0]?.id ?? '');
+                    setChargeModalOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Utang
+                </Button>
+              ) : null}
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setEditingRunningAccount(null);
+                  setRunningAccountModalOpen(true);
+                }}
+              >
+                <Store className="h-3.5 w-3.5" />
+                Tambah Akun Warung
+              </Button>
+            </>
+          ) : (
+            <Button variant="primary" size="sm" onClick={openAddModal}>
+              <Plus className="h-3.5 w-3.5" />
+              Catat {activeTab === 'PIUTANG' ? 'Piutang' : 'Utang'}
+            </Button>
+          )
         }
       />
 
@@ -484,18 +889,25 @@ export function DebtsPage() {
         onRetry={refreshFinanceData}
       />
 
-      {financeLoading && debts.length === 0 ? (
+      {financeLoading && debts.length === 0 && runningDebtAccounts.length === 0 ? (
         <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-3 text-[13px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
           Memuat data utang & piutang dari database MySQL...
         </div>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Total Sisa Utang"
+          label="Total Utang Biasa"
           value={formatRupiah(totalUtangAktif)}
-          helperText="Kewajiban aktif yang harus dibayar"
+          helperText="Kewajiban tetap yang harus dibayar"
           icon={HandCoins}
+          tone="danger"
+        />
+        <StatCard
+          label="Total Utang Berjalan"
+          value={formatRupiah(runningDebtSummary.totalRunningDebt)}
+          helperText={`${runningDebtSummary.activeAccountCount} akun warung aktif`}
+          icon={Store}
           tone="danger"
         />
         <StatCard
@@ -514,32 +926,44 @@ export function DebtsPage() {
         />
       </div>
 
-      <div className="flex items-center gap-1 border-b border-[#E9E9E7] dark:border-[#343434]">
+      <div className="flex flex-wrap items-center gap-1 border-b border-[#E9E9E7] dark:border-[#343434]">
         <button
           type="button"
-          onClick={() => setActiveTab('UTANG')}
+          onClick={() => selectTab('UTANG')}
           className={`border-b-2 px-3.5 py-2 text-[13px] font-medium transition-colors ${
             activeTab === 'UTANG'
               ? 'border-[#E87932] text-[#E87932]'
               : 'border-transparent text-[#787774] hover:text-[#252525] dark:text-[#9B9B9B] dark:hover:text-[#E6E6E6]'
           }`}
         >
-          Daftar Utang ({activeDebts.filter((d) => d.kind === 'UTANG').length})
+          Utang Biasa ({activeDebts.filter((d) => d.kind === 'UTANG').length})
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('PIUTANG')}
+          onClick={() => selectTab('UTANG_BERJALAN')}
+          className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2 text-[13px] font-medium transition-colors ${
+            activeTab === 'UTANG_BERJALAN'
+              ? 'border-[#E87932] text-[#E87932]'
+              : 'border-transparent text-[#787774] hover:text-[#252525] dark:text-[#9B9B9B] dark:hover:text-[#E6E6E6]'
+          }`}
+        >
+          <Store className="h-3.5 w-3.5" />
+          Utang Berjalan ({activeRunningAccounts.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => selectTab('PIUTANG')}
           className={`border-b-2 px-3.5 py-2 text-[13px] font-medium transition-colors ${
             activeTab === 'PIUTANG'
               ? 'border-[#E87932] text-[#E87932]'
               : 'border-transparent text-[#787774] hover:text-[#252525] dark:text-[#9B9B9B] dark:hover:text-[#E6E6E6]'
           }`}
         >
-          Daftar Piutang ({activeDebts.filter((d) => d.kind === 'PIUTANG').length})
+          Piutang ({activeDebts.filter((d) => d.kind === 'PIUTANG').length})
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('ARSIP')}
+          onClick={() => selectTab('ARSIP')}
           className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2 text-[13px] font-medium transition-colors ${
             activeTab === 'ARSIP'
               ? 'border-[#E87932] text-[#E87932]'
@@ -547,37 +971,65 @@ export function DebtsPage() {
           }`}
         >
           <Archive className="h-3.5 w-3.5" />
-          Arsip ({archivedDebts.length})
+          Arsip ({totalArchivedCount})
         </button>
       </div>
 
       {activeTab === 'ARSIP' ? (
         <div className="space-y-4">
           <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-3 text-[12px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
-            Catatan utang/piutang yang memiliki riwayat cicilan atau status Lunas dengan histori transaksi diarsipkan di sini. Riwayat pembayaran dan buku kas (`cash_transactions`) tetap utuh dan tidak dihitung dalam total kewajiban aktif.
+            Catatan utang biasa, utang warung berjalan, maupun piutang yang memiliki riwayat transaksi diarsipkan di sini. Riwayat transaksi dan buku kas (`cash_transactions`) tetap utuh dan tidak dihitung dalam total kewajiban aktif.
           </div>
           <DataTable
-            rows={filteredArchivedRows}
-            columns={archiveColumns}
-            rowKey={(d) => d.id}
+            rows={unifiedArchivedRows}
+            columns={unifiedArchiveColumns}
+            rowKey={(r) => r.rowId}
             searchValue={search}
             onSearchChange={setSearch}
-            searchPlaceholder="Cari pihak atau alasan pengarsipan..."
+            searchPlaceholder="Cari pihak, warung, atau alasan pengarsipan..."
             filterControls={
               <FilterDropdown
-                ariaLabel="Filter status arsip"
+                ariaLabel="Filter jenis arsip"
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={[
+                  { value: 'ALL', label: 'Semua Jenis' },
+                  { value: 'UTANG_BERJALAN', label: 'Utang Berjalan' },
+                  { value: 'UTANG', label: 'Utang Biasa' },
+                  { value: 'PIUTANG', label: 'Piutang' },
+                ]}
+              />
+            }
+            emptyMessage="Belum ada data utang, akun warung, atau piutang di arsip."
+          />
+        </div>
+      ) : activeTab === 'UTANG_BERJALAN' ? (
+        <div className="space-y-4">
+          <div className="rounded-[2px] border border-[#E9E9E7] bg-[#F7F7F5] px-4 py-2.5 text-[12px] text-[#787774] dark:border-[#343434] dark:bg-[#202020] dark:text-[#9B9B9B]">
+            Satu akun untuk setiap warung. Gunakan <strong className="text-[#252525] dark:text-[#E6E6E6]">Tambah Utang</strong> untuk belanja harian (tanpa memotong dompet) dan <strong className="text-[#252525] dark:text-[#E6E6E6]">Bayar Utang</strong> saat membayar sebagian atau melunasi dari dompet.
+          </div>
+          <DataTable
+            rows={filteredRunningAccounts}
+            columns={runningColumns}
+            rowKey={(acc) => acc.id}
+            searchValue={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Cari nama warung, pemilik, atau catatan..."
+            onRowClick={(acc) => setDetailRunningAccountId(acc.id)}
+            filterControls={
+              <FilterDropdown
+                ariaLabel="Filter status utang berjalan"
                 value={statusFilter}
                 onChange={setStatusFilter}
                 options={[
                   { value: 'ALL', label: 'Semua Status' },
-                  { value: 'BELUM_LUNAS', label: 'Belum Lunas' },
-                  { value: 'SEBAGIAN', label: 'Sebagian' },
+                  { value: 'AKTIF', label: 'Aktif' },
                   { value: 'TERLAMBAT', label: 'Terlambat' },
                   { value: 'LUNAS', label: 'Lunas' },
                 ]}
               />
             }
-            emptyMessage="Belum ada data utang atau piutang di arsip."
+            emptyMessage="Belum ada akun warung. Klik Tambah Akun Warung untuk membuat akun baru."
           />
         </div>
       ) : (
@@ -1082,6 +1534,99 @@ export function DebtsPage() {
           return ok;
         }}
         onCancel={() => setDeleteDebtId(null)}
+      />
+
+      {/* Modal Akun Warung (Tambah / Edit) */}
+      <RunningDebtAccountModal
+        open={runningAccountModalOpen}
+        editingAccount={editingRunningAccount}
+        onClose={() => {
+          setRunningAccountModalOpen(false);
+          setEditingRunningAccount(null);
+        }}
+        onCreate={addRunningDebtAccount}
+        onUpdate={updateRunningDebtAccount}
+      />
+
+      {/* Modal Tambah Utang Warung */}
+      <RunningDebtChargeModal
+        open={chargeModalOpen}
+        accounts={activeRunningAccounts}
+        defaultAccountId={chargeDefaultAccountId}
+        onClose={() => setChargeModalOpen(false)}
+        onSubmitCharge={addRunningDebtCharge}
+      />
+
+      {/* Modal Bayar Utang Warung */}
+      <RunningDebtPaymentModal
+        open={runningPayModalOpen}
+        accounts={activeRunningAccounts}
+        wallets={wallets}
+        getWalletAvailableBalance={getWalletAvailableBalance}
+        defaultAccountId={runningPayDefaultAccountId}
+        onClose={() => setRunningPayModalOpen(false)}
+        onSubmitPayment={addRunningDebtPayment}
+      />
+
+      {/* Modal Detail & Riwayat Saldo Berjalan Warung */}
+      <RunningDebtDetailModal
+        account={detailRunningAccount}
+        auditLogs={runningDebtAuditLogs}
+        cashLedger={cashLedger}
+        getWalletName={getWalletName}
+        restoring={Boolean(detailRunningAccount && restoringRunningId === detailRunningAccount.id)}
+        onClose={() => setDetailRunningAccountId(null)}
+        onOpenAddCharge={(accountId) => {
+          setChargeDefaultAccountId(accountId);
+          setChargeModalOpen(true);
+        }}
+        onOpenPayment={(accountId) => {
+          setRunningPayDefaultAccountId(accountId);
+          setRunningPayModalOpen(true);
+        }}
+        onOpenEdit={(account) => {
+          setEditingRunningAccount(account);
+          setRunningAccountModalOpen(true);
+        }}
+        onOpenArchive={(accountId) => setDeleteRunningAccountId(accountId)}
+        onRestore={async (accountId) => {
+          setRestoringRunningId(accountId);
+          try {
+            return await restoreRunningDebtAccount(accountId);
+          } finally {
+            setRestoringRunningId(null);
+          }
+        }}
+        onReverseEntry={reverseRunningDebtEntry}
+      />
+
+      {/* Modal Konfirmasi Arsip / Hapus Akun Warung */}
+      <DeleteArchiveConfirmModal
+        open={Boolean(deleteRunningAccount && deleteRunningImpact)}
+        title="Arsipkan / Hapus Akun Warung?"
+        itemName={deleteRunningAccount?.storeName ?? ''}
+        relatedAmountLabel="Total Penambahan"
+        relatedAmountValue={formatRupiah(deleteRunningAccount?.totalCharged ?? 0)}
+        secondaryAmountLabel="Sisa Utang"
+        secondaryAmountValue={formatRupiah(deleteRunningAccount?.currentBalance ?? 0)}
+        historyCountLabel="Riwayat Transaksi"
+        historyCount={deleteRunningImpact?.entryCount ?? 0}
+        canPermanentDelete={Boolean(deleteRunningImpact?.canPermanentDelete)}
+        balanceImpactMessage={deleteRunningImpact?.balanceImpactMessage ?? ''}
+        archiveNoticeMessage="Akun warung ini sudah memiliki riwayat transaksi utang atau pembayaran sehingga tidak dapat dihapus permanen. Data akan diarsipkan (soft delete) agar seluruh buku kas dan riwayat belanja tetap utuh."
+        onConfirm={async (reason) => {
+          if (!deleteRunningAccount) return false;
+          const isPermanent = Boolean(deleteRunningImpact?.canPermanentDelete);
+          const ok = await deleteOrArchiveRunningDebtAccount(deleteRunningAccount.id, reason);
+          if (ok) {
+            setDeleteRunningAccountId(null);
+            if (isPermanent && detailRunningAccountId === deleteRunningAccount.id) {
+              setDetailRunningAccountId(null);
+            }
+          }
+          return ok;
+        }}
+        onCancel={() => setDeleteRunningAccountId(null)}
       />
     </div>
   );

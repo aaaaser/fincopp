@@ -7,6 +7,12 @@ import type {
   DebtRecord,
   DebtStatus,
   ExpenseCategoryOption,
+  RunningDebtAccount,
+  RunningDebtAuditAction,
+  RunningDebtAuditLog,
+  RunningDebtDashboardSummary,
+  RunningDebtEntryStatus,
+  RunningDebtStatus,
   SavingsAuditAction,
   SavingsAuditLog,
   SavingsCategory,
@@ -806,6 +812,348 @@ export async function deleteOrArchiveDebtApi(
 export async function restoreDebtApi(debtId: string, kind: DebtKind): Promise<void> {
   const base = kind === 'PIUTANG' ? '/api/receivables' : '/api/debts';
   await apiRequest(`${base}/${debtId}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+// ============================================================================
+// RUNNING DEBTS API (UTANG BERJALAN / UTANG WARUNG)
+// ============================================================================
+
+interface DbRunningDebtEntryDto {
+  id: number;
+  accountId: number;
+  entryType: 'CHARGE' | 'PAYMENT';
+  status: 'VALID' | 'CANCELLED';
+  transactionDate: string;
+  description: string;
+  amount: string | number;
+  balanceAfter: string | number;
+  walletId: number | null;
+  cashTransactionId: number | null;
+  notes: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  createdAt: string;
+}
+
+interface DbRunningDebtAuditLogDto {
+  id: number;
+  accountId: number | null;
+  entryId: number | null;
+  walletId: number | null;
+  action: string;
+  previousAmount: string | number | null;
+  newAmount: string | number | null;
+  description: string;
+  createdAt: string;
+}
+
+interface DbRunningDebtAccountDto {
+  id: number;
+  storeName: string;
+  ownerName: string | null;
+  phoneNumber: string | null;
+  address: string | null;
+  initialBalance: string | number;
+  totalCharged: string | number;
+  totalPaid: string | number;
+  currentBalance: string | number;
+  startDate: string;
+  dueDate: string | null;
+  lastTransactionAt: string | null;
+  status: 'ACTIVE' | 'SETTLED' | 'OVERDUE' | 'ARCHIVED';
+  notes: string | null;
+  isDeleted: boolean;
+  deletedAt: string | null;
+  deleteReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  entries: DbRunningDebtEntryDto[];
+  auditLogs: DbRunningDebtAuditLogDto[];
+}
+
+interface DbRunningDebtSummaryDto {
+  monthPrefix: string;
+  totalRunningDebt: string | number;
+  activeAccountCount: number;
+  monthlyCharged: string | number;
+  monthlyPaid: string | number;
+  largestAccount: {
+    id: number;
+    storeName: string;
+    currentBalance: string | number;
+  } | null;
+}
+
+const DB_TO_UI_RUNNING_DEBT_STATUS: Record<string, RunningDebtStatus> = {
+  ACTIVE: 'AKTIF',
+  SETTLED: 'LUNAS',
+  OVERDUE: 'TERLAMBAT',
+  ARCHIVED: 'DIARSIPKAN',
+};
+
+const DB_TO_UI_RUNNING_DEBT_AUDIT: Record<string, RunningDebtAuditAction> = {
+  ACCOUNT_CREATED: 'AKUN_DIBUAT',
+  ACCOUNT_UPDATED: 'AKUN_DIUBAH',
+  CHARGE_ADDED: 'UTANG_DITAMBAH',
+  PAYMENT_ADDED: 'PEMBAYARAN_DITAMBAH',
+  ENTRY_REVERSED: 'TRANSAKSI_DIBATALKAN',
+  ACCOUNT_ARCHIVED: 'AKUN_DIARSIPKAN',
+  ACCOUNT_DELETED_PERMANENT: 'AKUN_DIHAPUS_PERMANEN',
+  ACCOUNT_RESTORED: 'AKUN_DIPULIHKAN',
+};
+
+export async function fetchRunningDebtsData(
+  includeArchived = true,
+  month?: string
+): Promise<{
+  accounts: RunningDebtAccount[];
+  auditLogs: RunningDebtAuditLog[];
+  cashLedger: CashLedgerEntry[];
+  summary: RunningDebtDashboardSummary;
+}> {
+  const params = new URLSearchParams({
+    includeArchived: includeArchived ? 'true' : 'false',
+  });
+  if (month) {
+    params.set('month', month);
+  }
+  const res = await apiRequest<{
+    accounts: DbRunningDebtAccountDto[];
+    cashTransactions: DbCashTransactionDto[];
+    summary: DbRunningDebtSummaryDto;
+  }>(`/api/running-debts?${params.toString()}`);
+
+  const accounts: RunningDebtAccount[] = [];
+  const auditLogs: RunningDebtAuditLog[] = [];
+
+  for (const acc of res.accounts) {
+    const accountId = String(acc.id);
+    accounts.push({
+      id: accountId,
+      storeName: acc.storeName,
+      ownerName: acc.ownerName ?? undefined,
+      phoneNumber: acc.phoneNumber ?? undefined,
+      address: acc.address ?? undefined,
+      initialBalance: Number(acc.initialBalance),
+      totalCharged: Number(acc.totalCharged),
+      totalPaid: Number(acc.totalPaid),
+      currentBalance: Number(acc.currentBalance),
+      startDate: toDateOnly(acc.startDate),
+      dueDate: acc.dueDate ? toDateOnly(acc.dueDate) : undefined,
+      lastTransactionAt: acc.lastTransactionAt ? toDateOnly(acc.lastTransactionAt) : undefined,
+      status: DB_TO_UI_RUNNING_DEBT_STATUS[acc.status] ?? 'AKTIF',
+      notes: acc.notes ?? undefined,
+      isDeleted: acc.isDeleted,
+      deletedAt: acc.deletedAt ?? undefined,
+      deleteReason: acc.deleteReason ?? undefined,
+      createdAt: acc.createdAt,
+      updatedAt: acc.updatedAt,
+      entries: acc.entries.map((entry) => {
+        const entryStatus: RunningDebtEntryStatus =
+          entry.status === 'CANCELLED' ? 'DIBATALKAN' : 'VALID';
+        return {
+          id: String(entry.id),
+          accountId,
+          entryType: entry.entryType,
+          status: entryStatus,
+          transactionDate: toDateOnly(entry.transactionDate),
+          description: entry.description,
+          amount: Number(entry.amount),
+          balanceAfter: Number(entry.balanceAfter),
+          walletId: entry.walletId ? String(entry.walletId) : undefined,
+          cashTransactionId: entry.cashTransactionId
+            ? String(entry.cashTransactionId)
+            : undefined,
+          notes: entry.notes ?? undefined,
+          cancelledAt: entry.cancelledAt ?? undefined,
+          cancelReason: entry.cancelReason ?? undefined,
+          createdAt: entry.createdAt,
+        };
+      }),
+    });
+
+    for (const log of acc.auditLogs) {
+      auditLogs.push({
+        id: String(log.id),
+        accountId: log.accountId ? String(log.accountId) : accountId,
+        entryId: log.entryId ? String(log.entryId) : undefined,
+        walletId: log.walletId ? String(log.walletId) : undefined,
+        action: DB_TO_UI_RUNNING_DEBT_AUDIT[log.action] ?? 'AKUN_DIUBAH',
+        previousAmount:
+          log.previousAmount !== null ? Number(log.previousAmount) : undefined,
+        newAmount: log.newAmount !== null ? Number(log.newAmount) : undefined,
+        description: log.description,
+        createdAt: log.createdAt,
+      });
+    }
+  }
+
+  const cashLedger: CashLedgerEntry[] = res.cashTransactions.map((tx) => ({
+    id: String(tx.id),
+    date: toDateOnly(tx.transactionDate),
+    walletId: String(tx.walletId),
+    direction: tx.direction,
+    classification:
+      (tx.classification as CashLedgerEntry['classification']) ?? 'RUNNING_DEBT_PAYMENT',
+    amount: Number(tx.amount),
+    referenceType: 'RUNNING_DEBT_ENTRY',
+    referenceId: String(tx.referenceId),
+    reversalOfId: tx.reversalOfId ? String(tx.reversalOfId) : undefined,
+    description: tx.description,
+    createdAt: tx.createdAt,
+  }));
+
+  const summary: RunningDebtDashboardSummary = {
+    monthPrefix: res.summary.monthPrefix,
+    totalRunningDebt: Number(res.summary.totalRunningDebt),
+    activeAccountCount: res.summary.activeAccountCount,
+    monthlyCharged: Number(res.summary.monthlyCharged),
+    monthlyPaid: Number(res.summary.monthlyPaid),
+    largestAccount: res.summary.largestAccount
+      ? {
+          id: String(res.summary.largestAccount.id),
+          storeName: res.summary.largestAccount.storeName,
+          currentBalance: Number(res.summary.largestAccount.currentBalance),
+        }
+      : null,
+  };
+
+  return { accounts, auditLogs, cashLedger, summary };
+}
+
+export async function createRunningDebtAccountApi(payload: {
+  storeName: string;
+  ownerName?: string;
+  phoneNumber?: string;
+  address?: string;
+  initialBalance: number;
+  startDate: string;
+  dueDate?: string;
+  notes?: string;
+}): Promise<string> {
+  const res = await apiRequest<{ account: { id: number } }>('/api/running-debts', {
+    method: 'POST',
+    body: JSON.stringify({
+      storeName: payload.storeName,
+      ownerName: payload.ownerName || null,
+      phoneNumber: payload.phoneNumber || null,
+      address: payload.address || null,
+      initialBalance: payload.initialBalance,
+      startDate: payload.startDate,
+      dueDate: payload.dueDate || null,
+      notes: payload.notes || null,
+    }),
+  });
+  return String(res.account.id);
+}
+
+export async function updateRunningDebtAccountApi(
+  accountId: string,
+  payload: {
+    storeName?: string;
+    ownerName?: string;
+    phoneNumber?: string;
+    address?: string;
+    initialBalance?: number;
+    startDate?: string;
+    dueDate?: string | null;
+    notes?: string;
+  }
+): Promise<void> {
+  await apiRequest(`/api/running-debts/${accountId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      ...(payload.storeName !== undefined ? { storeName: payload.storeName } : {}),
+      ...(payload.ownerName !== undefined
+        ? { ownerName: payload.ownerName || null }
+        : {}),
+      ...(payload.phoneNumber !== undefined
+        ? { phoneNumber: payload.phoneNumber || null }
+        : {}),
+      ...(payload.address !== undefined ? { address: payload.address || null } : {}),
+      ...(payload.initialBalance !== undefined
+        ? { initialBalance: payload.initialBalance }
+        : {}),
+      ...(payload.startDate !== undefined ? { startDate: payload.startDate } : {}),
+      ...(payload.dueDate !== undefined ? { dueDate: payload.dueDate || null } : {}),
+      ...(payload.notes !== undefined ? { notes: payload.notes || null } : {}),
+    }),
+  });
+}
+
+export async function addRunningDebtChargeApi(
+  accountId: string,
+  payload: {
+    transactionDate: string;
+    description: string;
+    amount: number;
+    notes?: string;
+    idempotencyKey?: string;
+  }
+): Promise<void> {
+  await apiRequest(`/api/running-debts/${accountId}/charges`, {
+    method: 'POST',
+    body: JSON.stringify({
+      transactionDate: payload.transactionDate,
+      description: payload.description,
+      amount: payload.amount,
+      notes: payload.notes || null,
+      idempotencyKey: payload.idempotencyKey || null,
+    }),
+  });
+}
+
+export async function addRunningDebtPaymentApi(
+  accountId: string,
+  payload: {
+    transactionDate: string;
+    amount: number;
+    walletId: string;
+    notes?: string;
+    idempotencyKey?: string;
+  }
+): Promise<void> {
+  await apiRequest(`/api/running-debts/${accountId}/payments`, {
+    method: 'POST',
+    body: JSON.stringify({
+      transactionDate: payload.transactionDate,
+      amount: payload.amount,
+      walletId: Number(payload.walletId),
+      notes: payload.notes || null,
+      idempotencyKey: payload.idempotencyKey || null,
+    }),
+  });
+}
+
+export async function reverseRunningDebtEntryApi(
+  entryId: string,
+  reason: string
+): Promise<void> {
+  await apiRequest(`/api/running-debts/entries/${entryId}/reverse`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function deleteOrArchiveRunningDebtAccountApi(
+  accountId: string,
+  reason: string
+): Promise<{
+  mode: 'PERMANENT_DELETE' | 'ARCHIVE';
+  deletedId: number;
+  message: string;
+}> {
+  return apiRequest(`/api/running-debts/${accountId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function restoreRunningDebtAccountApi(accountId: string): Promise<void> {
+  await apiRequest(`/api/running-debts/${accountId}/restore`, {
     method: 'POST',
     body: JSON.stringify({}),
   });

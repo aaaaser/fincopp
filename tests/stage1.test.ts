@@ -70,6 +70,9 @@ test('Prisma Schema: seluruh 22 tabel wajib FINCOP dan Decimal(18,2) terdefinisi
     'savings_goal_allocations',
     'savings_contributions',
     'savings_audit_logs',
+    'running_debt_accounts',
+    'running_debt_entries',
+    'running_debt_audit_logs',
   ];
 
   for (const table of expectedTables) {
@@ -88,7 +91,7 @@ test('Keamanan Electron: contextIsolation aktif dan nodeIntegration nonaktif', (
   assert.ok(mainTs.includes('sandbox: true'));
 });
 
-test('API Express /api/health merespons 22 tabel skema & status FINCOP', async () => {
+test('API Express /api/health merespons 25 tabel skema & status FINCOP', async () => {
   const app = createExpressApp();
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const srv = app.listen(0, '127.0.0.1', () => resolve(srv));
@@ -108,7 +111,7 @@ test('API Express /api/health merespons 22 tabel skema & status FINCOP', async (
     assert.equal(body.success, true);
     assert.equal(body.data.application.name, 'FINCOP');
     assert.equal(body.data.application.subtitle, 'FINANSIAL UCOPP');
-    assert.equal(body.data.schema.totalTables, 22);
+    assert.equal(body.data.schema.totalTables, 25);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

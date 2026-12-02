@@ -3,6 +3,7 @@ import express from 'express';
 import debtRoutes from './routes/debt.routes';
 import healthRoutes from './routes/health.routes';
 import ledgerRoutes from './routes/ledger.routes';
+import runningDebtRoutes from './routes/runningDebt.routes';
 import savingsRoutes from './routes/savings.routes';
 import walletRoutes from './routes/wallet.routes';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
@@ -14,6 +15,7 @@ export function createApiRouter(): express.Router {
   apiRouter.use(walletRoutes);
   apiRouter.use(savingsRoutes);
   apiRouter.use(debtRoutes);
+  apiRouter.use(runningDebtRoutes);
   apiRouter.use(notFoundHandler);
   return apiRouter;
 }

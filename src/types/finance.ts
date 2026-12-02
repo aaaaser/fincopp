@@ -139,9 +139,11 @@ export interface CashLedgerEntry {
     | 'DEBT_REPAYMENT_REVERSAL'
     | 'RECEIVABLE_REPAYMENT'
     | 'RECEIVABLE_REPAYMENT_REVERSAL'
+    | 'RUNNING_DEBT_PAYMENT'
+    | 'RUNNING_DEBT_PAYMENT_REVERSAL'
     | 'SAVINGS_PURCHASE';
   amount: number;
-  referenceType: 'DEBT_PAYMENT' | 'SAVINGS_PURCHASE';
+  referenceType: 'DEBT_PAYMENT' | 'RUNNING_DEBT_ENTRY' | 'SAVINGS_PURCHASE';
   referenceId: string;
   reversalOfId?: string;
   description: string;
@@ -332,5 +334,84 @@ export interface SavingsAuditLog {
   newAmount?: number;
   description: string;
   createdAt: string;
+}
+
+export type RunningDebtEntryType = 'CHARGE' | 'PAYMENT';
+export type RunningDebtEntryStatus = 'VALID' | 'DIBATALKAN';
+export type RunningDebtStatus = 'AKTIF' | 'LUNAS' | 'TERLAMBAT' | 'DIARSIPKAN';
+
+export type RunningDebtAuditAction =
+  | 'AKUN_DIBUAT'
+  | 'AKUN_DIUBAH'
+  | 'UTANG_DITAMBAH'
+  | 'PEMBAYARAN_DITAMBAH'
+  | 'TRANSAKSI_DIBATALKAN'
+  | 'AKUN_DIARSIPKAN'
+  | 'AKUN_DIHAPUS_PERMANEN'
+  | 'AKUN_DIPULIHKAN';
+
+export interface RunningDebtEntry {
+  id: string;
+  accountId: string;
+  entryType: RunningDebtEntryType;
+  status: RunningDebtEntryStatus;
+  transactionDate: string; // YYYY-MM-DD
+  description: string;
+  amount: number;
+  balanceAfter: number;
+  walletId?: string;
+  cashTransactionId?: string;
+  notes?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
+  createdAt: string;
+}
+
+export interface RunningDebtAuditLog {
+  id: string;
+  accountId: string;
+  entryId?: string;
+  walletId?: string;
+  action: RunningDebtAuditAction;
+  previousAmount?: number;
+  newAmount?: number;
+  description: string;
+  createdAt: string;
+}
+
+export interface RunningDebtAccount {
+  id: string;
+  storeName: string;
+  ownerName?: string;
+  phoneNumber?: string;
+  address?: string;
+  initialBalance: number;
+  totalCharged: number;
+  totalPaid: number;
+  currentBalance: number;
+  startDate: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
+  lastTransactionAt?: string;
+  status: RunningDebtStatus;
+  notes?: string;
+  isDeleted: boolean;
+  deletedAt?: string;
+  deleteReason?: string;
+  entries: RunningDebtEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunningDebtDashboardSummary {
+  monthPrefix: string;
+  totalRunningDebt: number;
+  activeAccountCount: number;
+  monthlyCharged: number;
+  monthlyPaid: number;
+  largestAccount: {
+    id: string;
+    storeName: string;
+    currentBalance: number;
+  } | null;
 }
 

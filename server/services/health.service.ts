@@ -141,6 +141,24 @@ export const FINCOP_SCHEMA_TABLES: PrismaTableSummary[] = [
     module: 'Target Tabungan',
     description: 'Jejak audit perubahan setoran, pelepasan alokasi, perubahan status, pengarsipan, dan konversi pembelian.',
   },
+  {
+    tableName: 'running_debt_accounts',
+    modelName: 'RunningDebtAccount',
+    module: 'Utang Berjalan',
+    description: 'Master akun utang warung/toko dengan saldo awal, total penambahan, total pembayaran, dan saldo berjalan.',
+  },
+  {
+    tableName: 'running_debt_entries',
+    modelName: 'RunningDebtEntry',
+    module: 'Utang Berjalan',
+    description: 'Buku transaksi penambahan utang belanja harian dan pembayaran bertahap yang terhubung ke buku kas.',
+  },
+  {
+    tableName: 'running_debt_audit_logs',
+    modelName: 'RunningDebtAuditLog',
+    module: 'Utang Berjalan',
+    description: 'Jejak audit pembuatan akun, perubahan profil, penambahan utang, pembayaran, reversal, dan pengarsipan warung.',
+  },
 ];
 
 export async function getSystemHealthStatus() {
@@ -150,8 +168,8 @@ export async function getSystemHealthStatus() {
     application: {
       name: 'FINCOP',
       subtitle: 'FINANSIAL UCOPP',
-      version: '0.5.0',
-      stage: 'UI Prototype + Skema 22 Tabel MySQL 8 (Target Tabungan, Arsip & Ledger Reversal)',
+      version: '0.6.0',
+      stage: 'UI + Skema 25 Tabel MySQL 8 (Termasuk Utang Berjalan Warung, Target Tabungan & Ledger Reversal)',
       environment: env.NODE_ENV,
       nodeVersion: process.version,
       uptimeSeconds: Math.floor(process.uptime()),

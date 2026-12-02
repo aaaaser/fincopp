@@ -6,6 +6,7 @@ import {
   HandCoins,
   ListOrdered,
   Plus,
+  Store,
   Target,
   Wallet,
 } from 'lucide-react';
@@ -29,6 +30,8 @@ export function DashboardPage() {
     incomes,
     expenses,
     debts,
+    runningDebtAccounts,
+    runningDebtSummary,
     donations,
     savingsGoals,
     sortedActiveQueue,
@@ -217,7 +220,7 @@ export function DashboardPage() {
       {/* Baris KPI Utang, Piutang, Donasi, Mabar */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Total Utang Berjalan"
+          label="Total Utang Biasa"
           value={formatRupiah(totalUtang)}
           helperText={`${debts.filter((d) => !d.isDeleted && d.kind === 'UTANG' && d.status !== 'LUNAS').length} kewajiban aktif`}
           icon={HandCoins}
@@ -245,6 +248,84 @@ export function DashboardPage() {
           tone="default"
         />
       </div>
+
+      {/* Ringkasan Utang Berjalan (Utang Warung) */}
+      <section className="rounded-[2px] border border-[#E9E9E7] bg-[#FFFFFF] dark:border-[#343434] dark:bg-[#191919]">
+        <div className="flex items-center justify-between border-b border-[#E9E9E7] px-4 py-3 dark:border-[#343434]">
+          <div className="flex items-center gap-2">
+            <Store className="h-4 w-4 text-[#E87932]" aria-hidden="true" />
+            <div>
+              <h2 className="text-[15px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+                Ringkasan Utang Berjalan (Warung)
+              </h2>
+              <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+                Akumulasi utang belanja harian per akun warung (periode {runningDebtSummary.monthPrefix})
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/utang-piutang?tab=utang-berjalan"
+            className="text-[12px] font-medium text-[#E87932] hover:underline"
+          >
+            Kelola Utang Warung →
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 divide-y divide-[#E9E9E7] sm:grid-cols-2 lg:grid-cols-5 lg:divide-x lg:divide-y-0 dark:divide-[#343434]">
+          <div className="p-4">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+              Total Seluruh Utang Berjalan
+            </p>
+            <p className="mt-1 font-mono text-[16px] font-semibold tabular-nums text-[#D44C47]">
+              {formatRupiah(runningDebtSummary.totalRunningDebt)}
+            </p>
+          </div>
+          <div className="p-4">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+              Jumlah Akun Warung Aktif
+            </p>
+            <p className="mt-1 font-mono text-[16px] font-semibold tabular-nums text-[#252525] dark:text-[#E6E6E6]">
+              {runningDebtSummary.activeAccountCount} Warung
+            </p>
+          </div>
+          <div className="p-4">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+              Total Penambahan Bulan Ini
+            </p>
+            <p className="mt-1 font-mono text-[16px] font-semibold tabular-nums text-[#E87932]">
+              +{formatRupiah(runningDebtSummary.monthlyCharged)}
+            </p>
+          </div>
+          <div className="p-4">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+              Total Pembayaran Bulan Ini
+            </p>
+            <p className="mt-1 font-mono text-[16px] font-semibold tabular-nums text-[#448361]">
+              -{formatRupiah(runningDebtSummary.monthlyPaid)}
+            </p>
+          </div>
+          <div className="p-4">
+            <p className="text-[12px] text-[#787774] dark:text-[#9B9B9B]">
+              Saldo Utang Terbesar
+            </p>
+            {runningDebtSummary.largestAccount ? (
+              <div className="mt-1">
+                <p className="truncate text-[13px] font-semibold text-[#252525] dark:text-[#E6E6E6]">
+                  {runningDebtSummary.largestAccount.storeName}
+                </p>
+                <p className="font-mono text-[13px] font-semibold tabular-nums text-[#D44C47]">
+                  {formatRupiah(runningDebtSummary.largestAccount.currentBalance)}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-1 text-[13px] text-[#787774] dark:text-[#9B9B9B]">
+                {runningDebtAccounts.filter((a) => !a.isDeleted).length > 0
+                  ? 'Semua warung lunas'
+                  : 'Belum ada akun warung'}
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Grafik Arus Kas & Kategori */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
